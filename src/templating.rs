@@ -20,6 +20,18 @@ use serde::Serialize;
 
 use crate::song::Song;
 
+/// Names that mean the same tag.
+///
+/// CCLI files are read into `ccli_song_number` and `ccli_license_number`.
+/// Cantara 2 called these tags `ccli-songnumber` and `ccli-licensenumber`, and
+/// wrote them under that name into every `.song` file it converted. A template
+/// should not have to know which program a file has been through, so each name
+/// can stand in for the other.
+const TAG_ALIASES: &[(&str, &str)] = &[
+    ("ccli_song_number", "ccli-songnumber"),
+    ("ccli_license_number", "ccli-licensenumber"),
+];
+
 /// The name the template is registered under. Never visible to the user.
 const TEMPLATE_NAME: &str = "meta";
 
@@ -42,6 +54,9 @@ pub struct MetaTemplate {
     registry: Handlebars<'static>,
     /// True when the source was blank, i.e. the user wants no meta line at all.
     blank: bool,
+    /// The most blank lines the source has in a row, i.e. the most the user
+    /// can have wanted to see.
+    blank_run: usize,
 }
 
 impl MetaTemplate {
@@ -75,6 +90,7 @@ impl MetaTemplate {
         Ok(MetaTemplate {
             registry,
             blank: source.trim().is_empty(),
+            blank_run: longest_blank_run(source),
         })
     }
 
@@ -91,7 +107,14 @@ impl MetaTemplate {
     ///
     /// Returns `None` when the result is empty — a template of `"{{author}}"`
     /// for a song without an author has nothing to show, and an empty meta line
-    /// should not take up room on the slide.
+    /// should not take up room on the slide. The same goes for a single line of
+    /// a longer template: if the song has nothing to put on it, the line is
+    /// dropped rather than leaving a gap. Blank lines written in the template
+    /// itself are kept.
+    ///
+    /// The tags of a CCLI song can be asked for as `ccli_song_number` and
+    /// `ccli_license_number` as well as by the names Cantara 2 used,
+    /// `[ccli-songnumber]` and `[ccli-licensenumber]`.
     ///
     /// ```
     /// use cantara_songlib::templating::MetaTemplate;
@@ -108,8 +131,14 @@ impl MetaTemplate {
             return None;
         }
 
-        match self.registry.render(TEMPLATE_NAME, variables) {
+        let Ok(mut variables) = serde_json::to_value(variables) else {
+            return None;
+        };
+        add_tag_aliases(&mut variables);
+
+        match self.registry.render(TEMPLATE_NAME, &variables) {
             Ok(rendered) => {
+                let rendered = limit_blank_runs(&rendered, self.blank_run);
                 let trimmed = rendered.trim();
                 if trimmed.is_empty() {
                     None
@@ -130,6 +159,47 @@ impl MetaTemplate {
     pub fn render_song(&self, song: &Song) -> Option<String> {
         self.render(&variables_for_song(song))
     }
+}
+
+/// Makes every tag of [`TAG_ALIASES`] available under both of its names. A
+/// name the song uses itself is never overwritten.
+fn add_tag_aliases(variables: &mut serde_json::Value) {
+    let Some(variables) = variables.as_object_mut() else {
+        return;
+    };
+    for (one, other) in TAG_ALIASES {
+        for (from, to) in [(one, other), (other, one)] {
+            if !variables.contains_key(*to)
+                && let Some(value) = variables.get(*from).cloned()
+            {
+                variables.insert(to.to_string(), value);
+            }
+        }
+    }
+}
+
+/// The length of the longest run of blank lines in a text, not counting those
+/// at its beginning and end.
+fn longest_blank_run(text: &str) -> usize {
+    text.trim()
+        .lines()
+        .collect::<Vec<&str>>()
+        .split(|line| !line.trim().is_empty())
+        .map(<[&str]>::len)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Shortens every run of blank lines to at most `limit` of them.
+fn limit_blank_runs(text: &str, limit: usize) -> String {
+    let mut run = 0;
+    text.lines()
+        .filter(|line| {
+            run = if line.trim().is_empty() { run + 1 } else { 0 };
+            run <= limit
+        })
+        .collect::<Vec<&str>>()
+        .join("\n")
 }
 
 /// The variables a meta template can use for a given song.
@@ -255,6 +325,49 @@ mod tests {
             template.render(&variables(&[("title", "A")])),
             Some("A".to_string())
         );
+    }
+
+    /// The line of a tag the song does not have must not leave a gap.
+    #[test]
+    fn test_a_line_without_content_is_dropped() {
+        let template = MetaTemplate::parse(
+            "{{title}}\n{{#if author}}Author: {{author}}{{/if}}\n{{#if bible}}Bible: {{bible}}{{/if}}",
+        )
+        .unwrap();
+
+        assert_eq!(
+            template.render(&variables(&[("title", "A"), ("bible", "John 3")])),
+            Some("A\nBible: John 3".to_string())
+        );
+    }
+
+    #[test]
+    fn test_blank_lines_of_the_template_are_kept() {
+        let template = MetaTemplate::parse("{{title}}\n\n{{author}}\n{{bible}}").unwrap();
+
+        assert_eq!(
+            template.render(&variables(&[("title", "A"), ("bible", "John 3")])),
+            Some("A\n\nJohn 3".to_string())
+        );
+    }
+
+    #[test]
+    fn test_ccli_tags_answer_to_both_names() {
+        let new = MetaTemplate::parse("{{ccli_song_number}}/{{ccli_license_number}}").unwrap();
+        let old = MetaTemplate::parse("{{[ccli-songnumber]}}/{{[ccli-licensenumber]}}").unwrap();
+
+        for tags in [
+            variables(&[("ccli_song_number", "1"), ("ccli_license_number", "2")]),
+            variables(&[("ccli-songnumber", "1"), ("ccli-licensenumber", "2")]),
+        ] {
+            assert_eq!(new.render(&tags), Some("1/2".to_string()));
+            assert_eq!(old.render(&tags), Some("1/2".to_string()));
+        }
+
+        // Each name keeps its own value where a song has both.
+        let both = variables(&[("ccli_song_number", "1"), ("ccli-songnumber", "2")]);
+        assert_eq!(new.render(&both), Some("1/".to_string()));
+        assert_eq!(old.render(&both), Some("2/".to_string()));
     }
 
     #[test]

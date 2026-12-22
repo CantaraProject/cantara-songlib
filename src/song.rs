@@ -1050,7 +1050,26 @@ impl PartOrder {
     }
 
     /// Guess an order from the parts a song has.
+    ///
+    /// The standard rules know one refrain, one pre-chorus and one bridge. A
+    /// song that has more than that — a second refrain, an ending, a section
+    /// whose heading nobody recognised — is arranged part by part instead, so
+    /// that no part of it goes unsung.
     pub fn from_guess(song: &Song) -> PartOrder {
+        let order = PartOrder::standard_rule_for(song);
+        let sung = order.to_part_ids(song);
+
+        match song.parts().iter().all(|part| sung.contains(&part.id())) {
+            true => order,
+            false => PartOrder::new(
+                PartOrderName::Default,
+                PartOrderRule::Custom(arrange_every_part(song)),
+            ),
+        }
+    }
+
+    /// The standard rule that suits the part a song opens with.
+    fn standard_rule_for(song: &Song) -> PartOrder {
         // With fewer than two parts there is nothing to arrange.
         if song.part_count() < 2 {
             return PartOrder::new(
@@ -1089,7 +1108,7 @@ impl PartOrder {
 
         PartOrder::new(
             PartOrderName::Default,
-            PartOrderRule::Custom(song.parts().iter().map(|part| part.id()).collect()),
+            PartOrderRule::Custom(arrange_every_part(song)),
         )
     }
 
@@ -1183,6 +1202,72 @@ fn interleave_verses_and_refrain(song: &Song, refrain_first: bool) -> Vec<SongPa
             order.push(refrain);
         }
     }
+
+    order
+}
+
+/// Build a singing order that contains every part of the song.
+///
+/// The parts are sung in the order they are written down. A verse that is not
+/// followed by a refrain of its own gets the latest one, along with its
+/// pre-chorus; a bridge gets the refrain alone.
+fn arrange_every_part(song: &Song) -> Vec<SongPartId> {
+    /// What still has to be repeated before the song may go on.
+    #[derive(PartialEq)]
+    enum Pending {
+        Nothing,
+        Refrain,
+        PreChorusAndRefrain,
+    }
+
+    // Until a refrain has been sung, the one to repeat is the first there is:
+    // some formats list all verses before it.
+    let mut refrain = song.chorus_like_parts().next().map(|part| part.id());
+    let mut prechorus = song
+        .parts_of_type(SongPartType::PreChorus)
+        .next()
+        .map(|part| part.id());
+
+    let repeat = |order: &mut Vec<SongPartId>, pending: &Pending, prechorus, refrain| {
+        if *pending == Pending::PreChorusAndRefrain {
+            order.extend::<Option<SongPartId>>(prechorus);
+        }
+        if *pending != Pending::Nothing {
+            order.extend::<Option<SongPartId>>(refrain);
+        }
+    };
+
+    let mut order: Vec<SongPartId> = Vec::new();
+    let mut pending = Pending::Nothing;
+
+    for part in song.parts() {
+        let id = part.id();
+        match part.part_type {
+            SongPartType::PreChorus => {
+                prechorus = Some(id);
+                // The refrain it leads to is still to come.
+                pending = Pending::Refrain;
+            }
+            part_type if part_type.is_chorus_like() => {
+                refrain = Some(id);
+                pending = Pending::Nothing;
+            }
+            SongPartType::Verse => {
+                repeat(&mut order, &pending, prechorus, refrain);
+                pending = Pending::PreChorusAndRefrain;
+            }
+            SongPartType::Bridge => {
+                repeat(&mut order, &pending, prechorus, refrain);
+                pending = Pending::Refrain;
+            }
+            _ => {
+                repeat(&mut order, &pending, prechorus, refrain);
+                pending = Pending::Nothing;
+            }
+        }
+        order.push(id);
+    }
+    repeat(&mut order, &pending, prechorus, refrain);
 
     order
 }

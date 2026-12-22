@@ -4,10 +4,6 @@
 
 use std::collections::HashMap;
 use std::error::Error;
-use std::sync::OnceLock;
-
-extern crate regex;
-use regex::{Regex,RegexBuilder};
 
 use crate::importer::errors::CantaraImportNoContentError;
 use crate::song::{
@@ -19,31 +15,6 @@ use crate::slides::*;
 use crate::templating::MetaTemplate;
 
 use crate::importer::metadata::*;
-
-/// Read the metadata block of a classic `.song` file into the song.
-///
-/// A block starting with `#` holds `#tag: value` lines rather than lyrics.
-fn parse_metadata(block: &str, song: &mut Song) {
-    // Compile the regex only once.
-    let tags_regex = {
-        static TAGS_REGEX: OnceLock<Regex> = OnceLock::new();
-        TAGS_REGEX.get_or_init(|| {
-            RegexBuilder::new(r"\s*#(\w+):\s*(.+)$")
-                .multi_line(true)
-                .build()
-                .unwrap()
-        })
-    };
-
-    for capture in tags_regex.captures_iter(block) {
-        let tag = capture.get(1).unwrap().as_str().to_lowercase();
-        let value = capture.get(2).unwrap().as_str();
-        song.set_tag(&tag, value);
-        if tag == "title" {
-            song.title = value.to_string();
-        }
-    }
-}
 
 /// One run of consecutive blocks that belong together, as it appears in the
 /// file.
@@ -168,15 +139,18 @@ pub fn import_song(content: &str) -> Result<Song, Box<dyn Error>> {
     let mut lyric_blocks: Vec<String> = Vec::new();
     let mut block = String::new();
     let finish = |block: &mut String, song: &mut Song, blocks: &mut Vec<String>| {
-        let text = block.trim().to_string();
-        block.clear();
-        if text.is_empty() {
-            return;
+        let text = std::mem::take(block);
+        let lines: Vec<&str> = text.lines().collect();
+        let (metadata, lyrics) = split_leading_metadata(&lines);
+
+        for (tag, value) in metadata.iter().filter_map(|line| parse_metadata_line(line)) {
+            song.set_tag(&tag, &value);
+            if tag == "title" {
+                song.title = value;
+            }
         }
-        if text.starts_with('#') {
-            parse_metadata(&text, song);
-        } else {
-            blocks.push(text);
+        if !lyrics.is_empty() {
+            blocks.push(lyrics.join("\n"));
         }
     };
 
@@ -259,6 +233,70 @@ fn order_for(song: &Song, order: Vec<SongPartId>) -> PartOrder {
     PartOrder::new(PartOrderName::Default, PartOrderRule::Custom(order))
 }
 
+/// The contents of a classic `.song` file, block by block.
+///
+/// This is the file as it is presented: the blocks in the order they are
+/// written down, each with the second language that may follow a `---` line.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassicSongBlocks {
+    /// The tags of the file, with lower-case keys.
+    pub metadata: HashMap<String, String>,
+    /// The lines of every block, without those following a `---`.
+    pub blocks: Vec<Vec<String>>,
+    /// The lines following the `---` of every block. Always as many entries as
+    /// `blocks`; an empty one belongs to a block without a second language.
+    pub secondary_blocks: Vec<Vec<String>>,
+}
+
+/// Read the blocks and the tags of a classic `.song` file.
+///
+/// ```
+/// use cantara_songlib::importer::classic_song::read_blocks;
+///
+/// let song = read_blocks("#author: Anna\n\nHello\n---\nHallo\n\nWorld");
+///
+/// assert_eq!(song.metadata["author"], "Anna");
+/// assert_eq!(song.blocks, [["Hello"], ["World"]]);
+/// assert_eq!(song.secondary_blocks[0], ["Hallo"]);
+/// assert!(song.secondary_blocks[1].is_empty());
+/// ```
+pub fn read_blocks(content: &str) -> ClassicSongBlocks {
+    let mut song = ClassicSongBlocks::default();
+
+    let lines: Vec<&str> = content.lines().collect();
+    for block in lines.split(|line| line.trim().is_empty()) {
+        let (metadata, lyrics) = split_leading_metadata(block);
+        song.metadata
+            .extend(metadata.iter().filter_map(|line| parse_metadata_line(line)));
+
+        // Everything after the first delimiter is the second language. Further
+        // delimiters do not start a third one.
+        let mut main: Vec<String> = Vec::new();
+        let mut secondary: Vec<String> = Vec::new();
+        let mut in_secondary = false;
+        for line in lyrics {
+            if line.trim() == "---" {
+                in_secondary = true;
+            } else if in_secondary {
+                secondary.push(line.to_string());
+            } else {
+                main.push(line.to_string());
+            }
+        }
+
+        // A block that opens with the delimiter has only one language.
+        if main.is_empty() {
+            main = std::mem::take(&mut secondary);
+        }
+        if !main.is_empty() {
+            song.blocks.push(main);
+            song.secondary_blocks.push(secondary);
+        }
+    }
+
+    song
+}
+
 /// Generates slides from a classic song content which is provided as &str
 /// 
 /// # Arguments
@@ -272,137 +310,11 @@ pub fn slides_from_classic_song(
     content: &str,
     slide_settings: &SlideSettings,
     backup_title: String) -> Vec<Slide> {
-    
-    /// Defines the current parsing state (which area is to be parsed)
-    enum WritingArea {
-        // The main block
-        MainBlock,
-        // The SecondarybBlock
-        SecondaryBlock
-    }
-    
-    // The emptyness of the line before (in the loop)
-    let mut empty_line = false;
-    // A new block has been started (in the iteration before)
-    let mut start_block_flag = true;
-    // The current block is a meta block
-    let mut meta_block_flag = false;
-    // All (main) blocks
-    let mut blocks: Vec<Vec<String>> = vec![];
-    // All secondary blocks. There will be always as many secondary blocks as there are primary blocks. 
-    // Empty String equals None
-    let mut secondary_blocks: Vec<Vec<String>> = vec![];
-    
-    // The current string of the block (used in the algorithm below)
-    let mut cur_block_string: String = "".to_string();
-    // The current string of the second block (used in the algorithm below)
-    let mut cur_secundary_block_string: String = "".to_string();
-    
-    // The metadata of the song
-    let mut metadata: HashMap<String, String> = HashMap::new();
-    // Which block is currently written to (Main Block/Secondary Block)
-    let mut writing_area: WritingArea = WritingArea::MainBlock;
-    
-    // A sub function for handling a block (putting it at the right position)
-    // As this code is used twice in the code, it is outsourced into this function
-    fn handle_block(metadata: &mut HashMap<String, String>, 
-        meta_block_flag: &bool, 
-        backup_title: &str,
-        cur_block_string: &str,
-        cur_secundary_block_string: &str,
-        blocks: &mut Vec<Vec<String>>, 
-        secondary_blocks: &mut Vec<Vec<String>>
-        ) {
-        match meta_block_flag {
-                true => { 
-                    parse_metadata_block(cur_block_string)
-                    .iter()
-                    .for_each(|(key, value)| {
-                        metadata.insert(key.clone(), value.clone());
-                    }); 
-                    if metadata.get("title").is_none() {
-                        metadata.insert("title".to_string(), backup_title.to_string());
-                    }
-                },
-                false => { 
-                    if !cur_block_string.trim().is_empty() {
-                        blocks.push(
-                            cur_block_string.lines()
-                            .map(|str| str.to_string()).collect()
-                        );
-                        secondary_blocks.push(
-                            cur_secundary_block_string.lines()
-                            .map(|str| str.to_string()).collect()
-                        );
-                    }
-                },
-            }
-    }
-                
-    for line in content.trim().lines() {
-        if empty_line { start_block_flag = true };
-        
-        if start_block_flag && !line.is_empty() {
-            meta_block_flag = line.starts_with('#');
-            start_block_flag = false;
-        }
-        
-        if line.trim().is_empty() {
-            empty_line = true;
-            writing_area = WritingArea::MainBlock;
-            
-            // Skip anything below if the line is empty as well
-            if cur_block_string.is_empty() {
-                continue;
-            }
-
-            handle_block(&mut metadata, 
-                &meta_block_flag, 
-                &backup_title, 
-                &cur_block_string, 
-                &cur_secundary_block_string, 
-                &mut blocks, 
-                &mut secondary_blocks
-            );
-            
-            cur_block_string = "".to_string();
-            cur_secundary_block_string = "".to_string();
-            
-        }
-        // The --- delimiter starts a secondary block in a stanza
-        else if line.trim() == "---" {
-            writing_area = WritingArea::SecondaryBlock;
-        }
-        else {
-            match writing_area {
-                // Only separate a line from an existing one. Prepending the
-                // newline unconditionally left every block with a leading
-                // empty line, which `wrap_blocks` counts against `max_lines`
-                // even though `Slide::new_content_slide` trims it away again.
-                WritingArea::MainBlock => {
-                    if !cur_block_string.is_empty() {
-                        cur_block_string.push('\n');
-                    }
-                    cur_block_string.push_str(line);
-                },
-                WritingArea::SecondaryBlock => {
-                    if !cur_secundary_block_string.is_empty() {
-                        cur_secundary_block_string.push('\n');
-                    }
-                    cur_secundary_block_string.push_str(line);
-                }
-            }
-            
-        }
-    }
-    handle_block(&mut metadata, 
-        &meta_block_flag, 
-        &backup_title, 
-        &cur_block_string, 
-        &cur_secundary_block_string, 
-        &mut blocks, 
-        &mut secondary_blocks
-    );
+    let ClassicSongBlocks {
+        mut metadata,
+        mut blocks,
+        mut secondary_blocks,
+    } = read_blocks(content);
 
     if let Some(max_lines) = slide_settings.max_lines {
         let wrapped = wrap_blocks(&[blocks, secondary_blocks], max_lines, true);
@@ -527,6 +439,21 @@ mod test {
             .to_string();
         let song = import_song(&content).unwrap();
         assert_eq!(song.part_count_of_type(SongPartType::Verse), 2);
+    }
+
+    /// Without a blank line between the tags and the first stanza the whole
+    /// block used to be taken for metadata, and the stanza was gone.
+    #[test]
+    fn test_lyrics_directly_below_the_tags_are_kept() {
+        let content = "#title: Test\n#ccli-songnumber: 12\nFirst line\nSecond line\n\nThird line";
+
+        let song = import_song(content).unwrap();
+        assert_eq!(song.title, "Test");
+        assert_eq!(song.tag("ccli-songnumber").unwrap(), "12");
+        assert_eq!(song.part_count(), 2);
+
+        let song = read_blocks(content);
+        assert_eq!(song.blocks, [vec!["First line", "Second line"], vec!["Third line"]]);
     }
 
     /// The part ids of a song, in storage order.

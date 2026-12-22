@@ -133,6 +133,24 @@ fn meta_for_title_slide(meta_text: &Option<String>, settings: &SlideSettings) ->
     }
 }
 
+/// The lyrics of a song in singing order, one block of lines per sung part.
+///
+/// Parts without lyrics in the wanted language are left out, and notation
+/// markup is removed. `None` asks for the song's own language.
+pub fn blocks_from_song(song: &Song, language: Option<&str>) -> Vec<Vec<String>> {
+    song.ordered_parts()
+        .into_iter()
+        .filter_map(|part| part.lyrics_for(language, song.default_language.as_deref()))
+        .map(|content| {
+            strip_lilypond_markers(&content.content)
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        })
+        .filter(|lines| !lines.is_empty())
+        .collect()
+}
+
 /// Generate single-language presentation slides from a Song.
 fn generate_single_language_slides(
     song: &Song,
@@ -149,20 +167,7 @@ fn generate_single_language_slides(
         ));
     }
 
-    let ordered_parts = song.ordered_parts();
-
-    let mut blocks: Vec<Vec<String>> = Vec::new();
-    for part in &ordered_parts {
-        let lyrics_content =
-            part.lyrics_for(language.as_deref(), song.default_language.as_deref());
-        if let Some(content) = lyrics_content {
-            let cleaned = strip_lilypond_markers(&content.content);
-            let lines: Vec<String> = cleaned.lines().map(|l| l.to_string()).collect();
-            if !lines.is_empty() {
-                blocks.push(lines);
-            }
-        }
-    }
+    let mut blocks = blocks_from_song(song, language.as_deref());
 
     // Apply wrapping if max_lines is set
     if let Some(max_lines) = settings.max_lines {

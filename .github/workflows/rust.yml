@@ -20,3 +20,5 @@ jobs:
       run: cargo build --verbose
     - name: Run tests
       run: cargo test --verbose
+    - name: Build the C library
+      run: cargo rustc --profile capi --no-default-features --lib --crate-type staticlib

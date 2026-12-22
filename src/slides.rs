@@ -528,7 +528,11 @@ impl Default for LanguageConfiguration {
 /// Struct for specifying the settings for creating presentation slides.
 /// Importers or slide creators may use this as a generic way to specify the parameters for the slide creation process.
 /// Not all settings have to be used by every importer or slide creator.
+///
+/// Fields missing from a serialised form take their value from
+/// [`SlideSettings::default`].
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
 pub struct SlideSettings {
     /// Specifies whether a special title slide for the song should be generated
     pub title_slide: bool,
@@ -599,6 +603,7 @@ impl Default for SlideSettings {
 /// assert!(ShowMetaInformation::all_slides().on_first_slide());
 /// ```
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
 pub struct ShowMetaInformation {
     /// Show it on the song's title slide.
     pub title_slide: bool,
@@ -607,7 +612,6 @@ pub struct ShowMetaInformation {
     /// Show it on the last content slide.
     pub last_slide: bool,
     /// Show meta information on all slides
-    #[serde(default)]
     pub all_slides: bool,
 }
 
@@ -721,7 +725,7 @@ impl ShowMetaInformation {
         (self.first_slide && index == 0) || (self.last_slide && index + 1 == count)
     }
 
-    /// Read the positions from a bit mask, as the C interface passes them.
+    /// Read the positions from a bit mask.
     ///
     /// Bit 0 is the first content slide, bit 1 the last, bit 2 the title slide.
     /// The values `0`–`3` therefore keep the meaning the previous enum gave

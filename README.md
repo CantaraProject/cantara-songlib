@@ -23,6 +23,7 @@ It is part of the effort to rewrite [Cantara](https://github.com/reckel-jm/canta
 | [docs/text-export.md](docs/text-export.md) | Plain text, Markdown/Telegram markup, and exporting several songs |
 | [docs/chords.md](docs/chords.md) | Chord lines: the notation, and where the symbols are printed |
 | [docs/transposing.md](docs/transposing.md) | Transposing a song into another key |
+| [docs/c-interface.md](docs/c-interface.md) | Using the library from C, Pascal and other languages |
 
 ## Repository layout
 
@@ -36,7 +37,10 @@ src/
 ├── music.rs       pitches, keys and intervals
 ├── chords.rs      chord lines: `\chordmode` in, chord symbols out
 ├── transpose.rs   moving a song into another key
-├── lib.rs         library entry point and C FFI
+├── document.rs    a song file of any format, ready to be presented
+├── ffi.rs         the C interface on top of it
+├── legacy_template.rs  metadata templates of Cantara 2
+├── lib.rs         library entry point
 └── main.rs        the command line wrapper
 tests/
 ├── data/          song files used by the tests and examples
