@@ -73,8 +73,8 @@ pub enum SongFileParsingState {
 /// Read a song file, choosing the importer by the file's name.
 ///
 /// This is the one place that maps a file format onto an importer; the command
-/// line wrapper and the C interface both go through it, so a new format only
-/// has to be registered here.
+/// line wrapper goes through it, so a new format only has to be registered
+/// here.
 ///
 /// | Extension | Format |
 /// |-----------|--------|
@@ -102,29 +102,10 @@ pub fn import_song_from_file(file_path: impl AsRef<Path>) -> Result<Song, Box<dy
         })
     })?;
 
-    // SongBeamer files are not necessarily UTF-8 — they carry their encoding in
-    // a byte order mark — so they are read as bytes and decoded by their own
-    // importer.
-    if file_type == FileType::SongBeamer {
-        return songbeamer::import_from_file(path);
-    }
+    let content = read_text_file(path)?;
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
 
-    let content = std::fs::read_to_string(path)?;
-
-    let mut song = match file_type {
-        FileType::SongYaml => song_yml::import_from_yml_string(&content)?,
-        FileType::ClassicSongFile => classic_song::import_song(&content)?,
-        FileType::CCLISongselectFile => ccli::import_from_ccli_string(&content)?,
-        FileType::CSSF => cssf::import_input_string(
-            content,
-            path.file_name()
-                .and_then(OsStr::to_str)
-                .unwrap_or("")
-                .to_string(),
-        )?,
-        // Handled above: this format is read from bytes rather than from text.
-        FileType::SongBeamer => unreachable!(),
-    };
+    let mut song = import_song_from_content(&content, file_type, file_name)?;
 
     // Formats that carry no title fall back to the file name.
     if song.title.trim().is_empty()
@@ -135,6 +116,40 @@ pub fn import_song_from_file(file_path: impl AsRef<Path>) -> Result<Song, Box<dy
     Ok(song)
 }
 
+
+/// Read a song from text, in a format that is already known.
+///
+/// `file_name` is only passed on to the formats that want it; the title is not
+/// filled in from it.
+///
+/// # Errors
+/// Whatever the importer of the format reports.
+pub fn import_song_from_content(
+    content: &str,
+    file_type: FileType,
+    file_name: &str,
+) -> Result<Song, Box<dyn Error>> {
+    match file_type {
+        FileType::SongYaml => song_yml::import_from_yml_string(content),
+        FileType::ClassicSongFile => classic_song::import_song(content),
+        FileType::CCLISongselectFile => ccli::import_from_ccli_string(content),
+        FileType::CSSF => cssf::import_input_string(content.to_string(), file_name.to_string()),
+        FileType::SongBeamer => songbeamer::import_from_sng_string(content),
+    }
+}
+
+/// Read a text file whatever encoding it is in.
+///
+/// Song files get edited with whatever is at hand, so a byte order mark or a
+/// Windows code page is nothing unusual — see [`songbeamer::decode_bytes`] for
+/// the rules. Reading such a file as plain UTF-8 would hide its first tag
+/// behind the byte order mark, or refuse it altogether.
+///
+/// # Errors
+/// The I/O error if the file cannot be read.
+pub fn read_text_file(path: impl AsRef<Path>) -> std::io::Result<String> {
+    std::fs::read(path).map(|bytes| songbeamer::decode_bytes(&bytes))
+}
 
 /// Loads a song from a filename and returns it as JSON object or gives back an error if there has been any error during the process
 /// # Parameters

@@ -10,6 +10,8 @@ pub mod text;
 
 pub mod song_yml;
 
+pub mod classic_song;
+
 pub mod songbeamer;
 
 use crate::song::{Song, SongPartType};
