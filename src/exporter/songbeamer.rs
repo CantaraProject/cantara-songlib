@@ -39,6 +39,8 @@
 //! umlauts survive on every version of the program. Use it rather than writing
 //! [`sng_from_song`] out yourself.
 
+use serde::Deserialize;
+
 use crate::exporter::slides::lyrics_for_reading;
 use crate::importer::songbeamer::{classify_mark, key_from_lilypond};
 use crate::song::{
@@ -46,7 +48,10 @@ use crate::song::{
 };
 
 /// How to write a `.sng` file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Fields missing from a serialised form take their value from the default.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
 pub struct SngExportSettings {
     /// The languages to write, in the order they should be interleaved.
     ///

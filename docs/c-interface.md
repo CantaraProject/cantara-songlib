@@ -40,11 +40,17 @@ The result is in `target/capi/`, the header in `target/cantarasonglib.h`.
 | `cantara_song_slides(song, settings, &error)` | JSON array of `Slide` |
 | `cantara_song_render_meta(song, template, &error)` | the rendered [meta template](meta-information.md) |
 | `cantara_song_to_classic(song)` | the content of a `.song` file |
+| `cantara_song_to_text(song, settings, &error)` | the lyrics as [text or markup](text-export.md) |
+| `cantara_song_to_lilypond(song, settings, &error)` | a LilyPond score |
+| `cantara_song_to_abc(song, settings, &error)` | [ABC notation](abc-export.md) |
+| `cantara_song_to_songbeamer(song, settings, &error)` | the text of a [`.sng` file](songbeamer.md), without the byte order mark SongBeamer wants in front of it |
+| `cantara_song_to_yaml(song, &error)` | the content of a `.song.yml` file |
+| `cantara_song_to_json(song, &error)` | JSON: the whole `Song`, notes included |
 | `cantara_convert_meta_syntax(source)` | a Cantara 2 template as Handlebars |
 | `cantara_song_free(song)`, `cantara_string_free(text)` | |
 
-`settings` is a JSON object with the fields of `SlideSettings`. Fields that are
-left out have their default value:
+`settings` is a JSON object. Fields that are left out have their default value,
+so `{}` stands for the defaults. The slides take the fields of `SlideSettings`:
 
 ```json
 {
@@ -57,9 +63,19 @@ left out have their default value:
 }
 ```
 
+The exports have settings of their own:
+
+| Export | Fields |
+|--------|--------|
+| text | `format`: `"plain"`, `"markdown"`, `"telegram"` or `{"custom": "{{title}}"}`; `language` |
+| LilyPond | `include_chords`, `paper_size`, `layout_indent`, `staff_size`, `font`: `"default"` or `{"specific": {"family": "Arial"}}` |
+| ABC | `unit_note_length`, `include_chords`, `include_all_verses` |
+| SongBeamer | `languages`: the codes to interleave, in order; `editor` |
+
 A file that can be read but makes no sense — an empty one, or a `.ccli` file
 without any sections — is a song without lyrics, not a failure. The `error` in
-its info says what is wrong.
+its info says what is wrong. It has slides, but exporting it to another format
+fails with that error.
 
 ## Example
 

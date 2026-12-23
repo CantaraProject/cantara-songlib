@@ -18,9 +18,15 @@
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
+use serde::de::DeserializeOwned;
 use serde_json::json;
 
 use crate::document::SongDocument;
+use crate::exporter::abc::abc_from_song;
+use crate::exporter::lilypond::lilypond_from_song;
+use crate::exporter::song_yml::song_yml_from_song;
+use crate::exporter::songbeamer::sng_from_song;
+use crate::exporter::text::text_from_song;
 use crate::filetypes::FileType;
 use crate::slides::SlideSettings;
 
@@ -70,6 +76,13 @@ unsafe fn read_c_string<'a>(text: *const c_char, name: &str) -> Result<&'a str, 
 /// `song` is null or a song that has not been freed yet.
 unsafe fn read_song<'a>(song: *const SongDocument) -> Result<&'a SongDocument, String> {
     unsafe { song.as_ref() }.ok_or_else(|| "song is null".to_string())
+}
+
+/// # Safety
+/// `settings` is null or points to a NUL-terminated string.
+unsafe fn read_settings<T: DeserializeOwned>(settings: *const c_char) -> Result<T, String> {
+    serde_json::from_str(unsafe { read_c_string(settings, "settings") }?)
+        .map_err(|error| format!("settings: {error}"))
 }
 
 /// The version of this library, e.g. `0.8.0`. Must not be freed.
@@ -191,9 +204,7 @@ pub unsafe extern "C" fn cantara_song_slides(
     unsafe {
         guard(error, || {
             let song = read_song(song)?;
-            let settings: SlideSettings =
-                serde_json::from_str(read_c_string(settings, "settings")?)
-                    .map_err(|error| format!("settings: {error}"))?;
+            let settings: SlideSettings = read_settings(settings)?;
             serde_json::to_string(&song.slides(&settings))
                 .map(into_c_string)
                 .map_err(|error| error.to_string())
@@ -233,6 +244,146 @@ pub unsafe extern "C" fn cantara_song_to_classic(song: *const SongDocument) -> *
     unsafe {
         guard(std::ptr::null_mut(), || {
             Ok(into_c_string(read_song(song)?.to_classic_song()))
+        })
+    }
+}
+
+/// The lyrics as plain text, Markdown, Telegram markup or in a template of your
+/// own.
+///
+/// `settings` is a JSON object with the fields of
+/// [`crate::exporter::text::TextSettings`]; those left out have their default
+/// value.
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `settings` is null or
+/// a NUL-terminated string, `error` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_text(
+    song: *const SongDocument,
+    settings: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            let settings = read_settings(settings)?;
+            text_from_song(&song, &settings)
+                .map(into_c_string)
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// The song as a LilyPond score. Fails if it has neither notes nor lyrics.
+///
+/// `settings` is a JSON object with the fields of
+/// [`crate::exporter::lilypond::LilypondSettings`]; those left out have their default
+/// value.
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `settings` is null or
+/// a NUL-terminated string, `error` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_lilypond(
+    song: *const SongDocument,
+    settings: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            let settings = read_settings(settings)?;
+            lilypond_from_song(&song, &settings).map(into_c_string)
+        })
+    }
+}
+
+/// The song in ABC notation. Fails if it has neither notes nor lyrics.
+///
+/// `settings` is a JSON object with the fields of
+/// [`crate::exporter::abc::AbcSettings`]; those left out have their default
+/// value.
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `settings` is null or
+/// a NUL-terminated string, `error` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_abc(
+    song: *const SongDocument,
+    settings: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            let settings = read_settings(settings)?;
+            abc_from_song(&song, &settings).map(into_c_string)
+        })
+    }
+}
+
+/// The song as the text of a SongBeamer file (`.sng`).
+///
+/// SongBeamer needs a UTF-8 byte order mark in front of it, which the caller
+/// has to write.
+///
+/// `settings` is a JSON object with the fields of
+/// [`crate::exporter::songbeamer::SngExportSettings`]; those left out have their default
+/// value.
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `settings` is null or
+/// a NUL-terminated string, `error` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_songbeamer(
+    song: *const SongDocument,
+    settings: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            let settings = read_settings(settings)?;
+            Ok(into_c_string(sng_from_song(&song, &settings)))
+        })
+    }
+}
+
+/// The song as the content of a `.song.yml` file.
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `error` is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_yaml(
+    song: *const SongDocument,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            song_yml_from_song(&song).map(into_c_string)
+        })
+    }
+}
+
+/// Everything the library knows about a song, as JSON: a [`crate::song::Song`].
+///
+/// # Safety
+/// `song` is null or a song that has not been freed yet, `error` is null or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cantara_song_to_json(
+    song: *const SongDocument,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    unsafe {
+        guard(error, || {
+            let song = read_song(song)?.song()?;
+            serde_json::to_string(&song)
+                .map(into_c_string)
+                .map_err(|error| error.to_string())
         })
     }
 }

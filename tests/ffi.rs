@@ -3,6 +3,7 @@
 use std::ffi::{c_char, CStr, CString};
 use std::ptr::{null, null_mut};
 
+use cantara_songlib::document::SongDocument;
 use cantara_songlib::ffi::*;
 use cantara_songlib::slides::Slide;
 use serde_json::Value;
@@ -91,6 +92,100 @@ fn failures_come_with_a_message() {
         assert!(cantara_song_slides(song, settings.as_ptr(), &mut error).is_null());
         assert!(take(error).starts_with("settings:"));
 
+        cantara_song_free(song);
+    }
+}
+
+type Export = unsafe extern "C" fn(*const SongDocument, *const c_char, *mut *mut c_char) -> *mut c_char;
+
+/// Exports a song that has to be exportable.
+fn export(song: *const SongDocument, export: Export, settings: &str) -> String {
+    let mut error = null_mut();
+    let settings = c(settings);
+    let result = unsafe { export(song, settings.as_ptr(), &mut error) };
+    if !error.is_null() {
+        panic!("{}", take(error));
+    }
+    take(result)
+}
+
+#[test]
+fn a_song_is_exported_to_every_format() {
+    unsafe {
+        let mut error = null_mut();
+        let path = c("tests/data/Amazing Grace.song.yml");
+        let song = cantara_song_open_file(path.as_ptr(), &mut error);
+
+        let plain = export(song, cantara_song_to_text, "{}");
+        assert!(plain.starts_with("Amazing Grace"), "{plain}");
+        let markdown = export(song, cantara_song_to_text, r#"{"format": "markdown"}"#);
+        assert!(markdown.starts_with("# Amazing Grace"), "{markdown}");
+        let own = export(song, cantara_song_to_text, r#"{"format": {"custom": "<{{title}}>"}}"#);
+        assert_eq!(own.trim(), "<Amazing Grace>");
+
+        let lilypond = export(song, cantara_song_to_lilypond, r#"{"paper_size": "a5"}"#);
+        assert!(lilypond.contains("\\score") && lilypond.contains("a5"), "{lilypond}");
+        let font = r#"{"font": {"specific": {"family": "Arial"}}}"#;
+        assert!(export(song, cantara_song_to_lilypond, font).contains("Arial"));
+
+        let abc = export(song, cantara_song_to_abc, r#"{"unit_note_length": "1/8"}"#);
+        assert!(abc.contains("\nL:1/8") && abc.contains("\nK:"), "{abc}");
+
+        let sng = export(song, cantara_song_to_songbeamer, r#"{"editor": "Test"}"#);
+        assert!(sng.contains("#Editor=Test\r\n"), "{sng}");
+
+        let json: Value =
+            serde_json::from_str(&take(cantara_song_to_json(song, &mut error))).unwrap();
+        assert_eq!(json["title"], "Amazing Grace");
+
+        // The YAML is the same song again.
+        let yaml = c(&take(cantara_song_to_yaml(song, &mut error)));
+        let name = c("x.song.yml");
+        let again = cantara_song_open_text(yaml.as_ptr(), name.as_ptr(), &mut error);
+        assert_eq!(export(again, cantara_song_to_abc, "{}"), export(song, cantara_song_to_abc, "{}"));
+
+        cantara_song_free(again);
+        cantara_song_free(song);
+    }
+}
+
+#[test]
+fn a_classic_song_is_exported_under_the_name_of_its_file() {
+    unsafe {
+        let mut error = null_mut();
+        let (content, name) = (c("La la la"), c("My Song.song"));
+        let song = cantara_song_open_text(content.as_ptr(), name.as_ptr(), &mut error);
+
+        let text = export(song, cantara_song_to_text, "{}");
+        assert!(text.starts_with("My Song") && text.contains("La la la"), "{text}");
+
+        cantara_song_free(song);
+    }
+}
+
+#[test]
+fn an_export_that_is_not_possible_says_why() {
+    unsafe {
+        let mut error = null_mut();
+        let settings = c("{}");
+        for (content, name) in [("", "a.song"), ("title: [", "a.song.yml")] {
+            let (content, name) = (c(content), c(name));
+            let song = cantara_song_open_text(content.as_ptr(), name.as_ptr(), &mut error);
+            assert!(!song.is_null());
+            assert!(cantara_song_to_text(song, settings.as_ptr(), &mut error).is_null());
+            assert!(!take(error).is_empty());
+            assert!(cantara_song_to_yaml(song, &mut error).is_null());
+            assert!(!take(error).is_empty());
+            cantara_song_free(song);
+        }
+
+        let (content, name) = (c("La la"), c("a.song"));
+        let song = cantara_song_open_text(content.as_ptr(), name.as_ptr(), &mut error);
+        let unknown = c(r#"{"format": "word"}"#);
+        assert!(cantara_song_to_text(song, unknown.as_ptr(), &mut error).is_null());
+        assert!(take(error).starts_with("settings:"));
+        assert!(cantara_song_to_abc(null(), settings.as_ptr(), &mut error).is_null());
+        assert_eq!(take(error), "song is null");
         cantara_song_free(song);
     }
 }
