@@ -131,7 +131,7 @@ fn split_off_trailer(content: &str) -> (&str, Option<&str>) {
 ///
 /// Requires both the brand name and a number so that a lyric line happening to
 /// mention CCLI cannot end the song early.
-fn is_ccli_reference(line: &str) -> bool {
+pub(crate) fn is_ccli_reference(line: &str) -> bool {
     line.to_uppercase().contains("CCLI") && line.chars().any(|c| c.is_ascii_digit())
 }
 

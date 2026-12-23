@@ -45,6 +45,8 @@ pub enum SlideContent {
     Empty(EmptySlide),
     /// A slide that displays a single page from a PDF document
     PdfPage(PdfPageSlide),
+    /// A slide that plays a video
+    Video(VideoSlide),
 }
 
 /// A struct which represents a presented slide
@@ -94,6 +96,24 @@ impl Slide {
             slide_content: SlideContent::PdfPage(PdfPageSlide {
                 pdf_path,
                 page_number,
+            }),
+            linked_file: None,
+        }
+    }
+
+    /// A slide that plays a video.
+    ///
+    /// How it is played travels with the slide rather than being looked up
+    /// again where it is drawn: the same slide is shown by the projection, by
+    /// the presenter console and by every phone the presentation is streamed
+    /// to, and all of them have to agree on whether it starts by itself and
+    /// whether it repeats.
+    pub fn new_video_slide(video_path: String, autostart: bool, looping: bool) -> Self {
+        Slide {
+            slide_content: SlideContent::Video(VideoSlide {
+                video_path,
+                autostart,
+                looping,
             }),
             linked_file: None,
         }
@@ -174,6 +194,7 @@ impl Slide {
             SlideContent::SimplePicture(_) => false,
             SlideContent::Empty(_) => false,
             SlideContent::PdfPage(_) => false,
+            SlideContent::Video(_) => false,
         }
     }
 
@@ -190,6 +211,7 @@ impl Slide {
             SlideContent::SimplePicture(_) => false,
             SlideContent::Empty(_) => false,
             SlideContent::PdfPage(_) => false,
+            SlideContent::Video(_) => false,
         }
     }
 }
@@ -273,6 +295,29 @@ pub struct PdfPageSlide {
     pub pdf_path: String,
     /// The page number to display (1-based)
     pub page_number: u32,
+}
+
+/// A slide that plays a video.
+///
+/// The slide says which video and how it is meant to be played; it says nothing
+/// about how far into it the presentation currently is. That is not a property
+/// of the slide but of the moment, it changes many times a second, and it has
+/// to be the same in every window and on every device showing the
+/// presentation — so it belongs with whatever is running the presentation, not
+/// here.
+///
+/// The fields are public, as [`PdfPageSlide`]'s are: everything about a video
+/// slide is addressing and instruction, with no invariant between the parts to
+/// protect.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct VideoSlide {
+    /// The path to the video file.
+    pub video_path: String,
+    /// Whether the video starts as soon as the slide is shown, rather than
+    /// waiting to be started.
+    pub autostart: bool,
+    /// Whether the video begins again when it reaches the end.
+    pub looping: bool,
 }
 
 /// A slide that stacks several representations of the same passage: the
@@ -483,7 +528,11 @@ impl Default for LanguageConfiguration {
 /// Struct for specifying the settings for creating presentation slides.
 /// Importers or slide creators may use this as a generic way to specify the parameters for the slide creation process.
 /// Not all settings have to be used by every importer or slide creator.
+///
+/// Fields missing from a serialised form take their value from
+/// [`SlideSettings::default`].
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+#[serde(default)]
 pub struct SlideSettings {
     /// Specifies whether a special title slide for the song should be generated
     pub title_slide: bool,
@@ -505,6 +554,10 @@ pub struct SlideSettings {
 
     /// Specifies which language(s) to display on the slides
     pub language: LanguageConfiguration,
+
+    /// Specifies whether a notation row prints the chord symbols above the
+    /// staff, where the song has a chord line
+    pub show_chords: bool,
 }
 
 impl Default for SlideSettings {
@@ -512,11 +565,12 @@ impl Default for SlideSettings {
         SlideSettings {
             title_slide: true,
             meta_syntax: "".to_string(),
-            show_meta_information: ShowMetaInformation::all(),
+            show_meta_information: ShowMetaInformation::title_first_slide_last_slide(),
             empty_last_slide: true,
             show_spoiler: true,
             max_lines: None,
             language: LanguageConfiguration::default(),
+            show_chords: true,
         }
     }
 }
@@ -539,10 +593,17 @@ impl Default for SlideSettings {
 ///     title_slide: true,
 ///     first_slide: false,
 ///     last_slide: true,
+///     all_slides: false,
 /// };
 /// assert!(custom.on_title_slide());
+/// assert!(!custom.on_first_slide());
+/// assert!(custom.on_last_slide());
+///
+/// // `all_slides` is a shortcut which overrides the individual positions.
+/// assert!(ShowMetaInformation::all_slides().on_first_slide());
 /// ```
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
+#[serde(default)]
 pub struct ShowMetaInformation {
     /// Show it on the song's title slide.
     pub title_slide: bool,
@@ -550,6 +611,8 @@ pub struct ShowMetaInformation {
     pub first_slide: bool,
     /// Show it on the last content slide.
     pub last_slide: bool,
+    /// Show meta information on all slides
+    pub all_slides: bool,
 }
 
 impl ShowMetaInformation {
@@ -588,12 +651,23 @@ impl ShowMetaInformation {
             title_slide: false,
             first_slide: true,
             last_slide: true,
+            all_slides: false,
         }
     }
 
     /// Show it on the title slide and on the first and last content slide.
-    pub fn all() -> Self {
+    pub fn title_first_slide_last_slide() -> Self {
         ShowMetaInformation {
+            title_slide: true,
+            first_slide: true,
+            last_slide: true,
+            all_slides: false,
+        }
+    }
+
+    pub fn all_slides() -> Self {
+        ShowMetaInformation {
+            all_slides: true,
             title_slide: true,
             first_slide: true,
             last_slide: true,
@@ -602,28 +676,28 @@ impl ShowMetaInformation {
 
     /// Whether anything is shown at all.
     pub fn is_none(&self) -> bool {
-        !self.title_slide && !self.first_slide && !self.last_slide
+        !self.title_slide && !self.first_slide && !self.last_slide && !self.all_slides
     }
 
     /// Whether the title slide shows the meta information.
     pub fn on_title_slide(&self) -> bool {
-        self.title_slide
+        self.title_slide || self.all_slides
     }
 
     /// Whether the first content slide shows the meta information.
     pub fn on_first_slide(&self) -> bool {
-        self.first_slide
+        self.first_slide || self.all_slides
     }
 
     /// Whether the last content slide shows the meta information.
     pub fn on_last_slide(&self) -> bool {
-        self.last_slide
+        self.last_slide || self.all_slides
     }
 
-    /// Whether the content slide at `index` out of `count` shows it.
+    /// Function to decide whether the content slide at `index` out of `count` should render meta-information
+    /// according to the settings in `self`.
     ///
-    /// A song with a single content slide has that slide be both the first and
-    /// the last, so it shows the metadata if either position is selected.
+    /// This function should be called when generating slides to decide whether to put meta-information on it.
     ///
     /// ```
     /// use cantara_songlib::slides::ShowMetaInformation;
@@ -634,15 +708,24 @@ impl ShowMetaInformation {
     ///
     /// // The only slide of a song counts as the last one.
     /// assert!(last_only.on_content_slide(0, 1));
+    ///
+    /// // When `all_slides` is set to `true`, every slide should contain meta-information.
+    /// let all_slides = ShowMetaInformation::all_slides();
+    /// assert!(all_slides.on_content_slide(0, 3));
+    /// assert!(all_slides.on_content_slide(1, 3));
+    /// assert!(all_slides.on_content_slide(2, 3));
     /// ```
     pub fn on_content_slide(&self, index: usize, count: usize) -> bool {
         if count == 0 {
             return false;
         }
+        if self.all_slides {
+            return true;
+        }
         (self.first_slide && index == 0) || (self.last_slide && index + 1 == count)
     }
 
-    /// Read the positions from a bit mask, as the C interface passes them.
+    /// Read the positions from a bit mask.
     ///
     /// Bit 0 is the first content slide, bit 1 the last, bit 2 the title slide.
     /// The values `0`–`3` therefore keep the meaning the previous enum gave
@@ -656,23 +739,43 @@ impl ShowMetaInformation {
     /// assert_eq!(ShowMetaInformation::from_bits(2), ShowMetaInformation::last_slide());
     /// assert_eq!(ShowMetaInformation::from_bits(3), ShowMetaInformation::first_and_last_slide());
     /// assert_eq!(ShowMetaInformation::from_bits(4), ShowMetaInformation::title_slide());
-    /// assert_eq!(ShowMetaInformation::from_bits(7), ShowMetaInformation::all());
+    /// assert_eq!(ShowMetaInformation::from_bits(7), ShowMetaInformation::title_first_slide_last_slide());
+    /// assert_eq!(ShowMetaInformation::from_bits(15), ShowMetaInformation::all_slides());
     /// ```
     pub fn from_bits(bits: u8) -> Self {
         ShowMetaInformation {
             first_slide: bits & 0b001 != 0,
             last_slide: bits & 0b010 != 0,
             title_slide: bits & 0b100 != 0,
+            all_slides: bits & 0b1000 != 0,
         }
     }
 
     /// The inverse of [`ShowMetaInformation::from_bits`].
+    ///
+    /// ```
+    /// use cantara_songlib::slides::ShowMetaInformation;
+    ///
+    /// for bits in 0..16u8 {
+    ///     assert_eq!(ShowMetaInformation::from_bits(bits).to_bits(), bits);
+    /// }
+    /// ```
     pub fn to_bits(&self) -> u8 {
-        (self.first_slide as u8) | ((self.last_slide as u8) << 1) | ((self.title_slide as u8) << 2)
+        (self.first_slide as u8)
+            | ((self.last_slide as u8) << 1)
+            | ((self.title_slide as u8) << 2)
+            | ((self.all_slides as u8) << 3)
     }
 }
 
 /// Wrap blocks so that none of them exceeds `maximum_lines` lines.
+///
+/// A block that is too long is cut into the smallest number of parts that stay
+/// within the limit, and those parts are made as equal in length as possible
+/// rather than filling each one up to `maximum_lines`. Ten lines with a limit
+/// of seven become 5 | 5, not 7 | 3; five lines with a limit of four become
+/// 3 | 2, not 4 | 1. If the lines do not divide evenly, the earlier parts are
+/// the longer ones.
 ///
 /// Several groups of blocks can be wrapped at once — the slide exporters use
 /// that to keep the lyrics of different languages in step with each other. All
@@ -682,7 +785,8 @@ impl ShowMetaInformation {
 /// # Arguments
 /// - `blocks`: the groups to wrap; every group has to hold the same number of
 ///   blocks
-/// - `maximum_lines`: the most lines a block may have
+/// - `maximum_lines`: the most lines a block may have; `0` means "no limit"
+///   and returns the blocks unchanged
 /// - `persistence`: whether the original block breaks are preserved
 ///   (recommended)
 ///
@@ -707,6 +811,14 @@ pub fn wrap_blocks(
         }
     }
 
+    // A limit of zero cannot be met by any block that holds a line, so it is
+    // read as "do not wrap at all" rather than as an impossible limit. The
+    // setting comes from `SlideSettings.max_lines` as a plain `usize`, so it
+    // can reach us as `0` without anything upstream having validated it.
+    if maximum_lines == 0 {
+        return blocks.to_vec();
+    }
+
     let mut wrapped_blocks = blocks.to_vec();
 
     let mut block_index: usize = 0;
@@ -718,8 +830,18 @@ pub fn wrap_blocks(
             continue;
         }
         if wrapped_blocks[0][block_index].len() > maximum_lines {
-            // The first part takes as many lines as it is allowed to.
-            let target_first_len = maximum_lines;
+            // Spread the lines evenly instead of filling the first part up to
+            // the limit: a block is cut into the smallest number of parts that
+            // still respect `maximum_lines`, and those parts are kept as equal
+            // in size as possible. Five lines with a limit of four become
+            // 3 | 2 rather than 4 | 1.
+            //
+            // Only the size of the *first* part is decided here — the overflow
+            // ends up in a fresh block which this loop visits next, so applying
+            // the same rule again distributes the rest evenly as well.
+            let line_count = wrapped_blocks[0][block_index].len();
+            let part_count = line_count.div_ceil(maximum_lines);
+            let target_first_len = line_count.div_ceil(part_count);
 
             let has_next = wrapped_blocks[0].get(block_index + 1).is_some();
 
@@ -877,6 +999,97 @@ mod tests {
         assert_eq!(wrapped_blocks[0][1], vec!["L4".to_string(), "L5".to_string()]);
     }
     
+    /// The parts of a wrapped block, as their lines, for the balancing tests.
+    fn wrap_single(lines: &[&str], maximum_lines: usize) -> Vec<Vec<String>> {
+        let block: Vec<Vec<String>> =
+            vec![lines.iter().map(|line| line.to_string()).collect()];
+        wrap_blocks(&[block], maximum_lines, true).remove(0)
+    }
+
+    /// A block is split into even parts, not into "as much as allowed" plus a
+    /// short remainder.
+    #[test]
+    fn test_wrap_blocks_splits_evenly() {
+        // Five lines with a limit of four: 3 | 2 instead of 4 | 1.
+        assert_eq!(
+            wrap_single(&["A", "B", "C", "D", "E"], 4),
+            vec![vec!["A", "B", "C"], vec!["D", "E"]]
+        );
+
+        // Ten lines with a limit of seven: 5 | 5 instead of 7 | 3.
+        assert_eq!(
+            wrap_single(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"], 7),
+            vec![vec!["A", "B", "C", "D", "E"], vec!["F", "G", "H", "I", "J"]]
+        );
+    }
+
+    /// With more than two parts the lines stay balanced as well, and the longer
+    /// parts come first.
+    #[test]
+    fn test_wrap_blocks_splits_evenly_over_several_parts() {
+        // Ten lines with a limit of three need four parts: 3 | 3 | 2 | 2.
+        assert_eq!(
+            wrap_single(&["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"], 3),
+            vec![
+                vec!["A", "B", "C"],
+                vec!["D", "E", "F"],
+                vec!["G", "H"],
+                vec!["I", "J"],
+            ]
+        );
+
+        // Nine lines with a limit of four need three parts of exactly three.
+        assert_eq!(
+            wrap_single(&["A", "B", "C", "D", "E", "F", "G", "H", "I"], 4),
+            vec![vec!["A", "B", "C"], vec!["D", "E", "F"], vec!["G", "H", "I"]]
+        );
+    }
+
+    /// Parallel groups are cut at the same places as the primary one, so the
+    /// even split must not pull the languages out of step.
+    #[test]
+    fn test_wrap_blocks_splits_evenly_across_groups() {
+        let groups = vec![
+            vec![vec![
+                "A1".to_string(),
+                "A2".to_string(),
+                "A3".to_string(),
+                "A4".to_string(),
+                "A5".to_string(),
+            ]],
+            vec![vec![
+                "B1".to_string(),
+                "B2".to_string(),
+                "B3".to_string(),
+                "B4".to_string(),
+                "B5".to_string(),
+            ]],
+        ];
+
+        let wrapped = wrap_blocks(&groups, 4, true);
+
+        assert_eq!(wrapped[0], vec![vec!["A1", "A2", "A3"], vec!["A4", "A5"]]);
+        assert_eq!(wrapped[1], vec![vec!["B1", "B2", "B3"], vec!["B4", "B5"]]);
+    }
+
+    /// A limit of zero means "do not wrap". No block can hold fewer than one
+    /// line, so treating it as a real limit would either divide by zero or
+    /// split forever.
+    #[test]
+    fn test_wrap_blocks_without_a_limit() {
+        assert_eq!(
+            wrap_single(&["A", "B", "C", "D", "E"], 0),
+            vec![vec!["A", "B", "C", "D", "E"]]
+        );
+
+        let groups = vec![
+            vec![vec!["A1".to_string(), "A2".to_string()]],
+            vec![vec!["B1".to_string(), "B2".to_string()]],
+        ];
+        assert_eq!(wrap_blocks(&groups, 0, true), groups);
+        assert_eq!(wrap_blocks(&groups, 0, false), groups);
+    }
+
     #[test]
     fn test_wrap_blocks_empty() {
         // Test with empty blocks
@@ -1004,6 +1217,49 @@ mod tests {
         assert_eq!(wrapped_multiple[1][1], vec!["B3".to_string(), "B4".to_string()]);
     }
     
+    /// A video slide carries where the video is and how it is meant to be
+    /// played, and nothing about where the playback currently stands — that is
+    /// a property of the moment rather than of the slide, and every window and
+    /// device showing the presentation has to agree on it.
+    #[test]
+    fn test_a_video_slide_carries_its_path_and_its_playback_settings() {
+        let slide = Slide::new_video_slide("/library/intro.mp4".to_string(), true, false);
+
+        match slide.slide_content {
+            SlideContent::Video(video) => {
+                assert_eq!(video.video_path, "/library/intro.mp4");
+                assert!(video.autostart);
+                assert!(!video.looping);
+            }
+            other => panic!("expected a video slide, got {other:?}"),
+        }
+    }
+
+    /// It survives being written out and read back. The slide travels to the
+    /// presenter console, to a saved running order and over the wire to every
+    /// phone the presentation is streamed to, and all of those are this
+    /// round trip.
+    #[test]
+    fn test_a_video_slide_survives_serialisation() {
+        let slide = Slide::new_video_slide("/library/outro.webm".to_string(), false, true);
+
+        let written = serde_json::to_string(&slide).expect("a video slide can be written out");
+        let read: Slide = serde_json::from_str(&written).expect("and read back");
+
+        assert_eq!(read, slide);
+    }
+
+    /// A video has neither a spoiler nor a meta line: there is no text on it to
+    /// carry either, and a renderer that thought otherwise would draw an empty
+    /// band across the picture.
+    #[test]
+    fn test_a_video_slide_has_neither_spoiler_nor_meta_text() {
+        let slide = Slide::new_video_slide("/library/intro.mp4".to_string(), true, true);
+
+        assert!(!slide.has_spoiler());
+        assert!(!slide.has_meta_text());
+    }
+
     #[test]
     fn test_wrap_blocks_edge_cases() {
         // Test with maximum_lines = 1 (extreme case)

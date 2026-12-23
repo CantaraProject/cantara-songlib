@@ -133,6 +133,24 @@ fn meta_for_title_slide(meta_text: &Option<String>, settings: &SlideSettings) ->
     }
 }
 
+/// The lyrics of a song in singing order, one block of lines per sung part.
+///
+/// Parts without lyrics in the wanted language are left out, and notation
+/// markup is removed. `None` asks for the song's own language.
+pub fn blocks_from_song(song: &Song, language: Option<&str>) -> Vec<Vec<String>> {
+    song.ordered_parts()
+        .into_iter()
+        .filter_map(|part| part.lyrics_for(language, song.default_language.as_deref()))
+        .map(|content| {
+            strip_lilypond_markers(&content.content)
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<String>>()
+        })
+        .filter(|lines| !lines.is_empty())
+        .collect()
+}
+
 /// Generate single-language presentation slides from a Song.
 fn generate_single_language_slides(
     song: &Song,
@@ -149,20 +167,7 @@ fn generate_single_language_slides(
         ));
     }
 
-    let ordered_parts = song.ordered_parts();
-
-    let mut blocks: Vec<Vec<String>> = Vec::new();
-    for part in &ordered_parts {
-        let lyrics_content =
-            part.lyrics_for(language.as_deref(), song.default_language.as_deref());
-        if let Some(content) = lyrics_content {
-            let cleaned = strip_lilypond_markers(&content.content);
-            let lines: Vec<String> = cleaned.lines().map(|l| l.to_string()).collect();
-            if !lines.is_empty() {
-                blocks.push(lines);
-            }
-        }
-    }
+    let mut blocks = blocks_from_song(song, language.as_deref());
 
     // Apply wrapping if max_lines is set
     if let Some(max_lines) = settings.max_lines {
@@ -318,7 +323,10 @@ fn generate_complex_slides(
 
     let positions = language_positions(elements);
     let chunks = build_chunks(song, settings, elements, &positions);
-    let abc_settings = AbcSettings::default();
+    let abc_settings = AbcSettings {
+        include_chords: settings.show_chords,
+        ..AbcSettings::default()
+    };
 
     let count = chunks.len();
     for (index, chunk) in chunks.iter().enumerate() {
@@ -679,6 +687,7 @@ mod tests {
             empty_last_slide: true,
             max_lines: None,
             language: LanguageConfiguration::default(),
+            show_chords: true,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -709,6 +718,7 @@ mod tests {
             empty_last_slide: false,
             max_lines: None,
             language: LanguageConfiguration::SingleLanguage(Some("en".to_string())),
+            show_chords: true,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -734,6 +744,7 @@ mod tests {
             empty_last_slide: false,
             max_lines: None,
             language: LanguageConfiguration::MultiLanguage(vec![]),
+            show_chords: true,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -771,6 +782,7 @@ mod tests {
             show_spoiler: false,
             max_lines: None,
             language: LanguageConfiguration::default(),
+            show_chords: true,
         }
     }
 
@@ -794,7 +806,9 @@ mod tests {
             (ShowMetaInformation::first_slide(), vec![1]),
             (ShowMetaInformation::last_slide(), vec![3]),
             (ShowMetaInformation::first_and_last_slide(), vec![1, 3]),
-            (ShowMetaInformation::all(), vec![0, 1, 3]),
+            (ShowMetaInformation::title_first_slide_last_slide(), vec![0, 1, 3]),
+            // `all_slides` also covers the middle content slide (index 2).
+            (ShowMetaInformation::all_slides(), vec![0, 1, 2, 3]),
         ];
 
         for (show, expected) in cases {
@@ -850,7 +864,7 @@ mod tests {
         let song = song_with_metadata();
         let settings = SlideSettings {
             meta_syntax: String::new(),
-            ..settings_with(ShowMetaInformation::all())
+            ..settings_with(ShowMetaInformation::title_first_slide_last_slide())
         };
         assert!(slides_with_meta(&song, &settings).is_empty());
     }
@@ -864,7 +878,7 @@ mod tests {
 
         let settings = SlideSettings {
             meta_syntax: "{{author}}".to_string(),
-            ..settings_with(ShowMetaInformation::all())
+            ..settings_with(ShowMetaInformation::title_first_slide_last_slide())
         };
         assert!(slides_with_meta(&song, &settings).is_empty());
     }
@@ -877,7 +891,7 @@ mod tests {
         let song = song_with_metadata();
         let settings = SlideSettings {
             meta_syntax: "{{#if author}}never closed".to_string(),
-            ..settings_with(ShowMetaInformation::all())
+            ..settings_with(ShowMetaInformation::title_first_slide_last_slide())
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -906,7 +920,7 @@ mod tests {
 
         let settings = SlideSettings {
             language: LanguageConfiguration::MultiLanguage(vec![]),
-            ..settings_with(ShowMetaInformation::all())
+            ..settings_with(ShowMetaInformation::title_first_slide_last_slide())
         };
 
         // slides: 0 = title, 1 = verse one, 2 = verse two.

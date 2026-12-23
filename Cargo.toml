@@ -4,13 +4,23 @@ authors = ["Jan Martin Reckel jm.reckel@t-online.de"]
 description = "Functionalities to import, manage and export songs in various formats"
 keywords = ["music", "sheets", "presentation"]
 license = "AGPL-3.0"
-version = "0.2.5"
+version = "0.8.0"
 edition = "2024"
 repository = "https://github.com/CantaraProject/cantara-songlib"
 
 [lib]
 crate-type = ["staticlib", "cdylib", "rlib"]
 doctest = true
+
+[[bin]]
+name = "cantara-songlib"
+path = "src/main.rs"
+required-features = ["cli"]
+
+[features]
+default = ["cli"]
+# The command line wrapper. Programs that only link the library can do without.
+cli = ["dep:clap"]
 
 [profile.release]
 strip = true      # Automatically strip symbols from the binary.
@@ -19,13 +29,18 @@ lto = true
 codegen-units = 1
 panic = "abort"
 
+# For linking the library into a program written in another language, see
+# docs/c-interface.md. There a panic must be reported instead of taking the
+# whole program down, which `panic = "abort"` would do.
+[profile.capi]
+inherits = "release"
+panic = "unwind"
 
 [dependencies]
-regex = "1.13.1"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = "1.0.151"
-clap = { version = "4.6.5", features = ["derive"] }
-handlebars = "6.4.3"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"], optional = true }
+handlebars = "6"
 serde_yaml = "0.9"
 tempfile = "3"
 

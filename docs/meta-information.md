@@ -82,7 +82,9 @@ assert_eq!(template.render_song(&song).unwrap(), "Amazing Grace (John Newton)");
 ```
 
 A template that renders to nothing at all produces no meta line, rather than an
-empty one taking up room on the slide.
+empty one taking up room on the slide. A single line of a longer template that
+has nothing to show is dropped as well; blank lines written in the template
+itself stay.
 
 Output is **not** HTML-escaped — slides are plain text, so a song called
 `Rock & Roll` shows up as `Rock & Roll` and not `Rock &amp; Roll`.
@@ -104,20 +106,22 @@ let show = ShowMetaInformation {
     title_slide: true,
     first_slide: false,
     last_slide: true,
+    all_slides: false,
 };
 assert!(show.on_title_slide());
 ```
 
-| Constructor | Title slide | First content slide | Last content slide |
-|-------------|:-----------:|:-------------------:|:------------------:|
-| `none()` | | | |
-| `title_slide()` | ● | | |
-| `first_slide()` | | ● | |
-| `last_slide()` | | | ● |
-| `first_and_last_slide()` | | ● | ● |
-| `all()` | ● | ● | ● |
+| Constructor | Title slide | First content slide | Last content slide | Other slides |
+|-------------|:-----------:|:-------------------:|:------------------:|:------------:|
+| `none()` | | | |              |
+| `title_slide()` | ● | | |              |
+| `first_slide()` | | ● | |              |
+| `last_slide()` | | | ● |              |
+| `first_and_last_slide()` | | ● | ● |              |
+| `title_first_slide_last_slide()` | ● | ● | ● |              |
+| `all_slides()` | ● | ● | ● |        ●        |
 
-Two details worth knowing:
+Two details are worth knowing:
 
 * The **title slide is its own position**. Asking for the metadata on the
   content slides leaves the title slide clean, and the other way round.
@@ -127,16 +131,20 @@ Two details worth knowing:
 The trailing empty slide that `empty_last_slide` appends is not a content slide
 and never carries metadata.
 
-## From C
+## Templates from Cantara 2
 
-`create_presentation_from_file_c` takes the positions as a bit mask:
+Cantara 2 used to have a template syntax of its own.
+`legacy_template::convert_meta_syntax` turns such a template into Handlebars:
 
-| Bit | Position |
-|-----|----------|
-| 0 (`1`) | first content slide |
-| 1 (`2`) | last content slide |
-| 2 (`4`) | title slide |
+```rust
+use cantara_songlib::legacy_template::convert_meta_syntax;
 
-So `3` means first and last, `4` means the title slide only and `7` means
-everywhere. Values `0`–`3` keep the meaning they had before the title slide
-became selectable, so existing callers need no change.
+assert_eq!(
+    convert_meta_syntax("{%author%}Author: {author}"),
+    "{{#if author}}Author: {{author}}{{/if}}"
+);
+```
+
+The tags of a CCLI file had other names there, too. Both
+`ccli_song_number` and `[ccli-songnumber]`, `ccli_license_number` and
+`[ccli-licensenumber]` work in a template, whichever of the two the song has.
