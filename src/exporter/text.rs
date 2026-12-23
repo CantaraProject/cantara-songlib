@@ -22,6 +22,7 @@
 //! ```
 
 use handlebars::{Handlebars, TemplateError};
+use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use crate::song::Song;
@@ -29,7 +30,8 @@ use crate::templating::variables_for_song;
 
 /// The markup to wrap the lyrics in.
 #[derive(Clone, PartialEq, Eq, Debug)]
-#[derive(Default)]
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TextFormat {
     /// The lyrics and nothing else: the title, a blank line, then every part in
     /// singing order separated by blank lines.
@@ -137,7 +139,10 @@ const TELEGRAM_TEMPLATE: &str = "\
 {{/each}}";
 
 /// Configuration for the text export.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+///
+/// Fields missing from a serialised form take their value from the default.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct TextSettings {
     /// The markup to use.
     pub format: TextFormat,

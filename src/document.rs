@@ -24,7 +24,7 @@ use handlebars::TemplateError;
 use crate::exporter::classic_song::write_song;
 use crate::exporter::slides::{blocks_from_song, slides_from_song};
 use crate::filetypes::FileType;
-use crate::importer::classic_song::{read_blocks, slides_from_classic_song};
+use crate::importer::classic_song::{import_song, read_blocks, slides_from_classic_song};
 use crate::importer::errors::CantaraImportUnknownFileExtensionError;
 use crate::importer::{import_song_from_content, read_text_file};
 use crate::slides::{Slide, SlideSettings};
@@ -183,6 +183,25 @@ impl SongDocument {
         Ok(MetaTemplate::parse(template)?
             .render(&self.tags)
             .unwrap_or_default())
+    }
+
+    /// The song itself, for the [exporters](crate::exporter).
+    ///
+    /// # Errors
+    /// [`SongDocument::import_error`] if the content could not be understood:
+    /// an export of it would be an empty file that looks like a song.
+    pub fn song(&self) -> Result<Song, String> {
+        if let Some(error) = &self.import_error {
+            return Err(error.clone());
+        }
+        match &self.source {
+            Source::Classic(content) => {
+                let mut song = import_song(content).map_err(|error| error.to_string())?;
+                song.title = self.title.clone();
+                Ok(song)
+            }
+            Source::Song(song) => Ok(song.as_ref().clone()),
+        }
     }
 
     /// This song as the content of a classic `.song` file.

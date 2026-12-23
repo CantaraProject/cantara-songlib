@@ -26,13 +26,14 @@
 use std::path::Path;
 
 use handlebars::Handlebars;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::song::{Song, SongPart, SongPartContent, SongPartContentType, SongPartType};
 
 /// Font configuration for LilyPond export.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Deserialize)]
 #[derive(Default)]
+#[serde(rename_all = "snake_case")]
 pub enum FontSetting {
     /// Use LilyPond's default font settings.
     #[default]
@@ -43,7 +44,10 @@ pub enum FontSetting {
 
 
 /// Configuration for LilyPond export output.
-#[derive(Clone, PartialEq, Debug)]
+///
+/// Fields missing from a serialised form take their value from the default.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(default)]
 pub struct LilypondSettings {
     /// Whether to print chord symbols above the staff, where the song has a
     /// chord line (default: `true`).

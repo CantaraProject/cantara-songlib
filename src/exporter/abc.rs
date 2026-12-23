@@ -20,6 +20,8 @@
 //! Songs whose refrain carries its own melody get a separate, annotated
 //! section after (or before, for refrain-first songs) the stanza.
 
+use serde::Deserialize;
+
 use crate::chords::{chords_from_content, TimedChord};
 use crate::music::{
     command_takes_arguments, is_token_delimiter, key_alterations, parse_lilypond_duration,
@@ -29,7 +31,10 @@ use crate::music::{
 use crate::song::{Song, SongPart, SongPartContent, SongPartContentType};
 
 /// Configuration for ABC notation export output.
-#[derive(Clone, PartialEq, Debug)]
+///
+/// Fields missing from a serialised form take their value from the default.
+#[derive(Clone, PartialEq, Debug, Deserialize)]
+#[serde(default)]
 pub struct AbcSettings {
     /// The unit note length (`L:` field), e.g. `"1/4"` or `"1/8"`.
     pub unit_note_length: String,
