@@ -84,6 +84,42 @@ fn find_lyrics_for_languages(part: &SongPart, languages: &[String]) -> Vec<Strin
         .collect()
 }
 
+/// Cut the texts of one part, one per language, into slides on which no
+/// language has more than `max_lines` lines.
+///
+/// All languages are cut at the same lines, so that line *i* of one still
+/// stands with line *i* of the next, and the lines are spread as evenly as
+/// [`wrap_blocks`] spreads them. The longest language decides on the cuts; one
+/// that has run out of lines is left off the remaining slides.
+fn wrap_languages(texts: Vec<String>, max_lines: Option<usize>) -> Vec<Vec<String>> {
+    // Zero cannot be met and means "no limit", as it does for `wrap_blocks`.
+    let Some(max_lines) = max_lines.filter(|&max_lines| max_lines > 0) else {
+        return vec![texts];
+    };
+
+    let languages: Vec<Vec<&str>> = texts.iter().map(|text| text.lines().collect()).collect();
+    let line_count = languages.iter().map(Vec::len).max().unwrap_or(0);
+    if line_count <= max_lines {
+        return vec![texts];
+    }
+
+    let mut slides = Vec::new();
+    let mut start = 0;
+    while start < line_count {
+        let remaining = line_count - start;
+        let end = start + remaining.div_ceil(remaining.div_ceil(max_lines));
+        slides.push(
+            languages
+                .iter()
+                .filter(|lines| start < lines.len())
+                .map(|lines| lines[start..end.min(lines.len())].join("\n"))
+                .collect(),
+        );
+        start = end;
+    }
+    slides
+}
+
 /// Resolve which languages to use for multi-language mode.
 /// If the requested list is empty, returns all languages available in the song.
 fn resolve_multi_languages(song: &Song, requested: &[String]) -> Vec<String> {
@@ -200,7 +236,8 @@ fn generate_single_language_slides(
 }
 
 /// Generate multi-language presentation slides from a Song.
-/// Each slide contains the same song part's lyrics in multiple languages.
+/// Each slide contains the same lines of a song part in multiple languages, at
+/// most [`SlideSettings::max_lines`] of each.
 fn generate_multi_language_slides(
     song: &Song,
     settings: &SlideSettings,
@@ -231,7 +268,7 @@ fn generate_multi_language_slides(
     for part in &ordered_parts {
         let texts = find_lyrics_for_languages(part, &languages);
         if !texts.is_empty() {
-            multi_blocks.push(texts);
+            multi_blocks.extend(wrap_languages(texts, settings.max_lines));
         }
     }
 
@@ -925,6 +962,97 @@ mod tests {
 
         // slides: 0 = title, 1 = verse one, 2 = verse two.
         assert_eq!(slides_with_meta(&song, &settings), [0, 1, 2]);
+    }
+
+    // --- Wrapping several languages -------------------------------------
+
+    /// A song of one verse, with the given text per language.
+    fn verse_in(languages: &[(&str, &str)]) -> Song {
+        let mut song = Song::new("Still");
+        let id = song.add_part_of_type(crate::song::SongPartType::Verse, None);
+        let part = song.part_mut(&id).unwrap();
+        for (language, text) in languages {
+            part.add_content(crate::song::SongPartContent::lyrics(
+                LyricLanguage::specific(language),
+                *text,
+            ));
+        }
+        song.add_guessed_part_order();
+        song
+    }
+
+    /// The texts and the spoiler of every multi-language slide.
+    fn wrapped_languages(
+        song: &Song,
+        languages: &[&str],
+        max_lines: Option<usize>,
+    ) -> Vec<(Vec<String>, Vec<String>)> {
+        let settings = SlideSettings {
+            title_slide: false,
+            empty_last_slide: false,
+            max_lines,
+            language: LanguageConfiguration::MultiLanguage(
+                languages.iter().map(|language| language.to_string()).collect(),
+            ),
+            ..SlideSettings::default()
+        };
+        slides_from_song(song, &settings)
+            .into_iter()
+            .map(|slide| match slide.slide_content {
+                SlideContent::MultiLanguageMainContent(content) => {
+                    (content.main_text_list, content.spoiler_text_vector)
+                }
+                other => panic!("unexpected slide: {:?}", other),
+            })
+            .collect()
+    }
+
+    /// One line per slide means one line *of every language*, and the spoiler
+    /// is the next line rather than the next verse.
+    #[test]
+    fn test_multi_language_slides_are_wrapped() {
+        let song = verse_in(&[("zh", "yī\nèr\nsān"), ("de", "eins\nzwei\ndrei")]);
+
+        let slides = wrapped_languages(&song, &["zh", "de"], Some(1));
+        assert_eq!(slides.len(), 3);
+        assert_eq!(slides[0].0, ["yī", "eins"]);
+        assert_eq!(slides[0].1, ["èr", "zwei"]);
+        assert_eq!(slides[1].0, ["èr", "zwei"]);
+        assert_eq!(slides[2].0, ["sān", "drei"]);
+        assert!(slides[2].1.is_empty());
+    }
+
+    /// The lines are spread as evenly as in a single language: 3 | 2.
+    #[test]
+    fn test_multi_language_wrapping_splits_evenly() {
+        let song = verse_in(&[("en", "a\nb\nc\nd\ne"), ("de", "1\n2\n3\n4\n5")]);
+
+        let slides = wrapped_languages(&song, &["en", "de"], Some(4));
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0].0, ["a\nb\nc", "1\n2\n3"]);
+        assert_eq!(slides[1].0, ["d\ne", "4\n5"]);
+    }
+
+    /// No limit, or one of zero, leaves the verse whole.
+    #[test]
+    fn test_multi_language_without_a_limit_is_not_wrapped() {
+        let song = verse_in(&[("en", "a\nb"), ("de", "1\n2")]);
+        for max_lines in [None, Some(0), Some(2)] {
+            let slides = wrapped_languages(&song, &["en", "de"], max_lines);
+            assert_eq!(slides.len(), 1);
+            assert_eq!(slides[0].0, ["a\nb", "1\n2"]);
+        }
+    }
+
+    /// The longest language decides how often a verse is cut, whichever place
+    /// it was asked for in, so that no line is lost and no slide too full.
+    #[test]
+    fn test_multi_language_wrapping_with_uneven_languages() {
+        let song = verse_in(&[("en", "a"), ("de", "1\n2\n3")]);
+
+        let slides = wrapped_languages(&song, &["en", "de"], Some(1));
+        let texts: Vec<Vec<String>> = slides.into_iter().map(|(texts, _)| texts).collect();
+        assert_eq!(texts, [vec!["a", "1"], vec!["2"], vec!["3"]]);
     }
 
     #[test]
