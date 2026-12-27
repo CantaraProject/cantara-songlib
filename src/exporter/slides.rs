@@ -26,49 +26,77 @@ pub fn lyrics_for_reading(text: &str) -> String {
 /// together with their arguments (e.g. `\set ignoreMelismata = ##t`,
 /// `\unset ignoreMelismata`) — none of which are meant to be seen by the
 /// audience.
+///
+/// A line which holds nothing but markup is left out; one that was blank to
+/// begin with stays.
 fn strip_lilypond_markers(text: &str) -> String {
-    // Replace " -- " (syllable separator) with nothing, joining syllables
-    let result = text.replace(" -- ", "");
-    // Also handle cases where -- appears at line boundaries
-    let result = result.replace("-- ", "").replace(" --", "");
-
-    result
-        .lines()
-        .map(strip_lilypond_markers_in_line)
+    text.lines()
+        .filter_map(|line| {
+            let stripped = strip_lilypond_markers_in_line(line);
+            (!stripped.is_empty() || line.trim().is_empty()).then_some(stripped)
+        })
         .collect::<Vec<String>>()
         .join("\n")
 }
 
 /// Remove LilyPond commands and melisma markers from a single lyrics line.
+///
+/// Goes by words rather than replacing ` -- ` in the text: a command may stand
+/// in the middle of a word (`Da -- \unset ignoreMelismata rum`), and joining
+/// the syllables first would glue it to the one before, where it is no longer
+/// recognised as a command.
 fn strip_lilypond_markers_in_line(line: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
+    let mut result = String::new();
+    // Whether the next syllable belongs to the word before it.
+    let mut join_next = false;
     let mut words = line.split_whitespace().peekable();
 
     while let Some(word) = words.next() {
-        if word.starts_with('\\') {
-            // A command such as `\set ignoreMelismata = ##t` — drop the command
-            // name, its target and, if present, the `= value` assignment.
-            words.next();
-            if words.peek() == Some(&"=") {
-                words.next();
-                words.next();
-            }
-            continue;
-        }
-        // `_` is LilyPond's melisma extender and carries no text.
-        if word == "_" {
+        if word == "--" {
+            join_next = true;
             continue;
         }
         // `[…]` marks a region where melismata are ignored. The brackets are
         // markup, not lyrics, and may hug the words they enclose.
-        let word = word.trim_start_matches('[').trim_end_matches(']');
-        if word.is_empty() {
+        let word = word.trim_start_matches('[');
+        if word.starts_with('\\') {
+            skip_lyric_command(word, &mut words);
             continue;
         }
-        kept.push(word);
+        let word = word.trim_end_matches(']');
+        // `_` is LilyPond's melisma extender and carries no text.
+        if word.is_empty() || word == "_" {
+            continue;
+        }
+        if !join_next && !result.is_empty() {
+            result.push(' ');
+        }
+        result.push_str(word);
+        join_next = false;
     }
 
-    kept.join(" ")
+    result
+}
+
+/// Move past the arguments of the LilyPond command `command` in lyrics.
+///
+/// Returns the first argument and the value assigned to it, if there are any:
+/// `ignoreMelismata` and `##t` for `\set ignoreMelismata = ##t`. Only the
+/// commands which take an argument are followed by one; after any other the
+/// next word is sung.
+pub(crate) fn skip_lyric_command<'a>(
+    command: &str,
+    words: &mut std::iter::Peekable<std::str::SplitWhitespace<'a>>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    let target = match command {
+        "\\set" | "\\unset" | "\\override" | "\\revert" | "\\tweak" | "\\skip" => words.next(),
+        _ => None,
+    };
+    if words.peek() == Some(&"=") {
+        words.next();
+        return (target, words.next());
+    }
+    (target, None)
 }
 
 /// Lyrics of a part in several languages, one entry per requested language and
@@ -458,7 +486,7 @@ fn build_chunks<'song>(
         let line_count = per_element
             .iter()
             .flatten()
-            .map(|lyrics| lyrics.raw.len())
+            .map(|lyrics| lyrics.display.len())
             .max()
             .unwrap_or(0);
 
@@ -548,8 +576,9 @@ fn lyrics_lines(
             }
         })?;
 
-    // Both shapes are derived line by line from the same source, so they stay
-    // the same length and line *i* of one is line *i* of the other.
+    // A line of markup alone, such as a `\set` on a line of its own, holds
+    // nothing to read and none of the notes either, so it is no line of the
+    // display. The notation still has to know of it.
     let mut raw = Vec::new();
     let mut display = Vec::new();
     for line in content.content.lines() {
@@ -557,10 +586,13 @@ fn lyrics_lines(
             continue;
         }
         raw.push(line.trim().to_string());
-        display.push(strip_lilypond_markers(line));
+        let readable = strip_lilypond_markers_in_line(line);
+        if !readable.is_empty() {
+            display.push(readable);
+        }
     }
 
-    if raw.is_empty() {
+    if display.is_empty() {
         None
     } else {
         Some(LyricsLines { raw, display })
@@ -1083,6 +1115,39 @@ mod tests {
                 "\\set ignoreMelismata = ##t one two \\unset ignoreMelismata three"
             ),
             "one two three"
+        );
+    }
+
+    /// A command between two syllables of one word belongs to neither.
+    #[test]
+    fn test_commands_inside_a_word_are_stripped() {
+        assert_eq!(
+            strip_lilypond_markers("Da -- \\unset ignoreMelismata rum hier"),
+            "Darum hier"
+        );
+        assert_eq!(
+            strip_lilypond_markers("Da \\set ignoreMelismata = ##t -- rum hier"),
+            "Darum hier"
+        );
+        assert_eq!(
+            strip_lilypond_markers("[\\set ignoreMelismata = ##t one] two"),
+            "one two"
+        );
+    }
+
+    /// Only the arguments of a command are left out with it, not the words
+    /// that are sung after it.
+    #[test]
+    fn test_a_command_without_arguments_takes_no_word_along() {
+        assert_eq!(strip_lilypond_markers("\\ignoreMelismata one two"), "one two");
+        assert_eq!(strip_lilypond_markers("one \\skip 4 two"), "one two");
+    }
+
+    #[test]
+    fn test_a_line_of_markup_alone_leaves_no_gap() {
+        assert_eq!(
+            strip_lilypond_markers("\\set ignoreMelismata = ##t\none\n\ntwo"),
+            "one\n\ntwo"
         );
     }
 }

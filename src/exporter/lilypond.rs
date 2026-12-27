@@ -28,6 +28,7 @@ use std::path::Path;
 use handlebars::Handlebars;
 use serde::{Deserialize, Serialize};
 
+use crate::exporter::slides::skip_lyric_command;
 use crate::song::{Song, SongPart, SongPartContent, SongPartContentType, SongPartType};
 
 /// Font configuration for LilyPond export.
@@ -397,11 +398,7 @@ fn count_lyric_syllables(lyrics: &str) -> usize {
     while let Some(word) = words.next() {
         if word.starts_with('\\') {
             // Drop the command, its target and an optional `= value`.
-            words.next();
-            if words.peek() == Some(&"=") {
-                words.next();
-                words.next();
-            }
+            skip_lyric_command(word, &mut words);
             continue;
         }
 

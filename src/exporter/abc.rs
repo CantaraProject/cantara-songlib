@@ -23,6 +23,7 @@
 use serde::Deserialize;
 
 use crate::chords::{chords_from_content, TimedChord};
+use crate::exporter::slides::skip_lyric_command;
 use crate::music::{
     command_takes_arguments, is_token_delimiter, key_alterations, parse_lilypond_duration,
     parse_note_name, parse_note_token, parse_octave_marks, resolve_relative_octave,
@@ -811,17 +812,10 @@ fn lyrics_line_to_syllables_with(line: &str, state: &mut IgnoreMelismata) -> Vec
         if word.starts_with('\\') {
             // `\set ignoreMelismata = ##t` and `\unset ignoreMelismata` carry
             // meaning; every other command is dropped with its arguments.
-            let target = words.next();
-            let is_ignore_melismata = target == Some("ignoreMelismata");
-            if words.peek() == Some(&"=") {
-                words.next();
-                let value = words.next();
-                if is_ignore_melismata {
-                    // `##f` turns the setting back off just like `\unset`.
-                    state.set = value != Some("##f");
-                }
-            } else if is_ignore_melismata && word == "\\unset" {
-                state.set = false;
+            let (target, value) = skip_lyric_command(word, &mut words);
+            if target == Some("ignoreMelismata") {
+                // `##f` turns the setting back off just like `\unset`.
+                state.set = word != "\\unset" && value.is_some_and(|value| value != "##f");
             }
             continue;
         }
