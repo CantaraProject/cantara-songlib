@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::chord_text::{ChordLine, TextChord};
 use crate::importer::SongFile;
 use crate::song::Song;
 
@@ -388,6 +389,11 @@ pub struct SlideRow {
     /// [`ComplexSlide::rows_without_repetition`].
     #[serde(default)]
     pub redundant: bool,
+    /// The chords over the words of a lyrics row: for every line of `content`
+    /// those that stand over it. Empty for a row that shows no chords. See
+    /// [`SlideSettings::chords_over_text`] and [`SlideRow::chord_lines`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chords: Vec<Vec<TextChord>>,
 }
 
 impl SlideRow {
@@ -397,6 +403,7 @@ impl SlideRow {
             kind: SlideRowKind::Notation { syllables },
             content: abc.into(),
             redundant: false,
+            chords: Vec::new(),
         }
     }
 
@@ -407,6 +414,7 @@ impl SlideRow {
             kind: SlideRowKind::Lyrics { language },
             content: text.into(),
             redundant: false,
+            chords: Vec::new(),
         }
     }
 
@@ -422,6 +430,33 @@ impl SlideRow {
     pub fn also_shown_in_notation(mut self) -> SlideRow {
         self.redundant = true;
         self
+    }
+
+    /// A lyrics row with the chords over its words.
+    pub fn lyrics_with_chords(language: Option<String>, lines: &[ChordLine]) -> SlideRow {
+        let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        SlideRow {
+            chords: lines.iter().map(|line| line.chords.clone()).collect(),
+            ..SlideRow::lyrics(language, text.join("\n"))
+        }
+    }
+
+    /// Whether there are chords over the words of this row.
+    pub fn has_chords(&self) -> bool {
+        self.chords.iter().any(|line| !line.is_empty())
+    }
+
+    /// The lines of the row, each with the chords over it.
+    pub fn chord_lines(&self) -> Vec<ChordLine> {
+        self.content
+            .split('\n')
+            .enumerate()
+            .map(|(number, text)| ChordLine {
+                text: text.to_string(),
+                chords: self.chords.get(number).cloned().unwrap_or_default(),
+                sounding: None,
+            })
+            .collect()
     }
 
     /// Whether this row carries notation rather than text.
@@ -558,6 +593,16 @@ pub struct SlideSettings {
     /// Specifies whether a notation row prints the chord symbols above the
     /// staff, where the song has a chord line
     pub show_chords: bool,
+
+    /// Specifies whether the chord symbols are shown over the words, each over
+    /// the syllable it is played on, where the song has a chord line and the
+    /// melody that says which syllable that is.
+    ///
+    /// The slides of such a song are [`SlideContent::Complex`] in every
+    /// [`LanguageConfiguration`], divided as they are without the chords. Only
+    /// the first language of a slide has them. A slide with a notation row has
+    /// them there and not over the words, see [`SlideSettings::show_chords`].
+    pub chords_over_text: bool,
 }
 
 impl Default for SlideSettings {
@@ -571,6 +616,7 @@ impl Default for SlideSettings {
             max_lines: None,
             language: LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         }
     }
 }

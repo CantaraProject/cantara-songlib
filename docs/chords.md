@@ -107,6 +107,43 @@ assert!(!without.contains("\"Bm\""));
 
 On the command line that is `--include-chords false`.
 
+## Over the words
+
+For singers and players who do not need the staff, `chord_text` writes the
+chords over the lyrics:
+
+```rust
+use cantara_songlib::chord_text::chords_over_lyrics;
+use cantara_songlib::importer::import_song_from_file;
+
+let song = import_song_from_file("tests/data/Tochter Zion.song.yml")?;
+let part = &song.parts()[0];
+let lyrics = part.lyrics_for(None, Some("de")).unwrap();
+
+let lines = chords_over_lyrics(&song, part, lyrics).unwrap();
+assert_eq!(lines[0].to_chordpro(), "[D]Tochter Zion, [A]fre[D]ue [A]dich!");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The place of a chord is not guessed from the text. A chord line has lengths,
+and so has the melody; the note that sounds when the chord starts decides, and
+the chord stands over the syllable sung on that note. Upbeats, ties, slurs,
+rests and `ignoreMelismata` count as they do under the staff.
+
+* A chord that comes while a syllable is held, or in a rest, has no syllable of
+  its own. It stands *after* the one before it and is marked `held`:
+  `kommt[E] zu`.
+* A chord that goes on from the line before is not repeated. `ChordLine::sounding`
+  names it, and `standing_alone()` writes it for a page that begins there.
+* Every language has the chords over its own syllables.
+* A part **without a melody** has no chords over its words, whatever its chord
+  line says: nothing in the song says where they belong.
+  `has_chords_over_lyrics(&song)` tells whether there is anything to show.
+
+Slides have them with `SlideSettings::chords_over_text`, on the command line
+`presentation --chords-over-text`; see
+[docs/complex-slides.md](complex-slides.md#chords-over-the-words).
+
 ## Transposing
 
 Chords are transposed together with the melody — see

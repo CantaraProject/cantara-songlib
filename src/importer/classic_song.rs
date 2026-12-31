@@ -824,6 +824,7 @@ Refrain B.";
             max_lines: Some(10),
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
         
         let slides: Vec<Slide> = slides_from_classic_song(
@@ -850,6 +851,7 @@ Refrain B.";
             max_lines: None,
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides: Vec<Slide> = slides_from_classic_song(
@@ -893,6 +895,7 @@ Refrain B.";
             max_lines: None,
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_classic_song(&testfile, &settings, "Verily".to_string());
@@ -924,6 +927,7 @@ Refrain B.";
             max_lines: None,
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_classic_song(&testfile, &settings, "Verily".to_string());
@@ -954,6 +958,7 @@ Refrain B.";
             max_lines: None,
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_classic_song(
@@ -993,6 +998,7 @@ Refrain B.";
             max_lines,
             language: crate::slides::LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         }
     }
 

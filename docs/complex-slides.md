@@ -213,6 +213,27 @@ Two details follow from that:
 A language the song does not have simply gets no row — never an empty one.
 A song with no melody, such as a CCLI SongSelect export, gets no notation row.
 
+## Chords over the words
+
+`SlideSettings::chords_over_text` shows the [chords](chords.md#over-the-words)
+over the lyrics. It works in every `LanguageConfiguration`: a song that has
+chords and a melody gets complex slides made of lyrics rows, divided into the
+same slides as without the chords, and any other song stays as it is.
+
+The words stay in `SlideRow::content`, so whoever only wants the text need not
+know about chords. `SlideRow::chord_lines()` gives the lines with the chords,
+and `ChordLine::words()` cuts them into the pieces a renderer sets, one chord
+over the beginning of each:
+
+```text
+D             A   D  A
+Tochter Zion, fre-ue dich!
+```
+
+Only the first language of a slide has chords, and none has them where there is
+a notation row, which prints them over its staff. A slide begins with the chord
+that is sounding, even if it started on the slide before. The spoiler has none.
+
 ## Spoilers
 
 The spoiler previews the next slide in **every** requested language:
