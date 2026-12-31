@@ -21,7 +21,7 @@ It is part of the effort to rewrite [Cantara](https://github.com/reckel-jm/canta
 | [docs/meta-information.md](docs/meta-information.md) | The meta information line on slides: template and placement |
 | [docs/complex-slides.md](docs/complex-slides.md) | Slides stacking notation and several languages |
 | [docs/text-export.md](docs/text-export.md) | Plain text, Markdown/Telegram markup, and exporting several songs |
-| [docs/chords.md](docs/chords.md) | Chord lines: the notation, and where the symbols are printed |
+| [docs/chords.md](docs/chords.md) | Chord lines: the notation, and where the symbols are printed: over the staff or over the words |
 | [docs/transposing.md](docs/transposing.md) | Transposing a song into another key |
 | [docs/c-interface.md](docs/c-interface.md) | Using the library from C, Pascal and other languages |
 
@@ -36,6 +36,7 @@ src/
 ├── templating.rs  the meta information template
 ├── music.rs       pitches, keys and intervals
 ├── chords.rs      chord lines: `\chordmode` in, chord symbols out
+├── chord_text.rs  the chords over the words
 ├── transpose.rs   moving a song into another key
 ├── document.rs    a song file of any format, ready to be presented
 ├── ffi.rs         the C interface on top of it
@@ -53,6 +54,7 @@ docs/              prose documentation
 
 ```bash
 cargo run -- "tests/data/Amazing Grace.song.yml" presentation   # slides as JSON
+cargo run -- "tests/data/Tochter Zion.song.yml" presentation --chords-over-text
 cargo run -- "tests/data/Amazing Grace.song.yml" lilypond       # sheet music
 cargo run -- "tests/data/Amazing Grace.song.yml" abc            # ABC notation
 cargo run -- "tests/data/Amazing Grace.song.yml" text           # plain lyrics

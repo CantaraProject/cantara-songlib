@@ -145,6 +145,10 @@ enum Commands {
         /// Print chord symbols above the staff of a notation row
         #[arg(long, default_value = "true", action = clap::ArgAction::Set)]
         include_chords: bool,
+
+        /// Show the chord symbols over the words of a slide without notation
+        #[arg(long)]
+        chords_over_text: bool,
     },
 
     /// Writes the lyrics as plain text or in a markup of your choosing
@@ -300,6 +304,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             show_meta,
             no_title_slide,
             include_chords,
+            chords_over_text,
         } => {
             let files = inputs(&cli.files)?;
             let lang_config = if !show.is_empty() {
@@ -330,6 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 meta_syntax: meta_syntax.clone(),
                 show_meta_information: MetaPosition::to_settings(show_meta),
                 show_chords: *include_chords,
+                chords_over_text: *chords_over_text,
                 ..SlideSettings::default()
             };
 

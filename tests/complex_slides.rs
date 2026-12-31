@@ -65,6 +65,7 @@ fn settings(elements: Vec<SlideElement>, max_lines: Option<usize>) -> SlideSetti
         show_meta_information: ShowMetaInformation::none(),
         language: LanguageConfiguration::Complex(elements),
         show_chords: true,
+        chords_over_text: false,
     }
 }
 

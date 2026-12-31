@@ -73,7 +73,7 @@ fn parse_unit_note_length(text: &str) -> Frac {
 
 /// One musical event of a voice.
 #[derive(Clone, Debug)]
-enum MusicEvent {
+pub(crate) enum MusicEvent {
     /// A single note or a chord (`pitches` holds more than one entry).
     Note {
         pitches: Vec<Pitch>,
@@ -122,7 +122,7 @@ fn lilypond_bar_to_abc(bar: &str) -> String {
 ///
 /// The content is interpreted as if it were wrapped in `\relative c'`, which is
 /// how the LilyPond exporter emits it.
-fn parse_voice(content: &str) -> Vec<MusicEvent> {
+pub(crate) fn parse_voice(content: &str) -> Vec<MusicEvent> {
     let chars: Vec<char> = content.chars().collect();
     let mut events: Vec<MusicEvent> = Vec::new();
     let mut index = 0usize;
@@ -702,7 +702,7 @@ fn render_events_from_chord(
 ///
 /// Notes that continue a tie or that sit inside a slur are melismas and stay
 /// with the preceding syllable.
-fn slot_flags(events: &[MusicEvent]) -> Vec<bool> {
+pub(crate) fn slot_flags(events: &[MusicEvent]) -> Vec<bool> {
     let mut flags = Vec::with_capacity(events.len());
     let mut in_slur = false;
     let mut tie_pending = false;
@@ -733,8 +733,8 @@ fn slot_flags(events: &[MusicEvent]) -> Vec<bool> {
 
 /// One syllable of a lyrics line.
 #[derive(Clone, Debug, PartialEq)]
-struct Syllable {
-    text: String,
+pub(crate) struct Syllable {
+    pub(crate) text: String,
     /// The syllable continues the previous word and is joined with a hyphen.
     joined: bool,
     /// The syllable sits in a region where melismata are ignored, so it takes a
@@ -759,7 +759,7 @@ impl Syllable {
 /// holds until the matching `\unset`, and the bracket form may wrap several
 /// lines just as well.
 #[derive(Clone, Copy, Default, Debug)]
-struct IgnoreMelismata {
+pub(crate) struct IgnoreMelismata {
     /// Turned on by `\set ignoreMelismata = ##t`.
     set: bool,
     /// Open `[` brackets; they nest so that a stray one cannot swallow the
@@ -803,7 +803,10 @@ fn escape_lyric_text(text: &str) -> String {
 /// Both may span several lines of the same lyrics block, which is why the state
 /// is threaded in and out rather than reset per line. Any other inline command
 /// is dropped together with its arguments.
-fn lyrics_line_to_syllables_with(line: &str, state: &mut IgnoreMelismata) -> Vec<Syllable> {
+pub(crate) fn lyrics_line_to_syllables_with(
+    line: &str,
+    state: &mut IgnoreMelismata,
+) -> Vec<Syllable> {
     let mut syllables: Vec<Syllable> = Vec::new();
     let mut join_next = false;
     let mut words = line.split_whitespace().peekable();
@@ -891,7 +894,7 @@ fn lyrics_to_lines(content: &str) -> Vec<Vec<Syllable>> {
 /// A slur or a tie makes a note a melisma — unless the syllable waiting to be
 /// sung sits in an `ignoreMelismata` region, which spreads the text over every
 /// note regardless of what the music does.
-fn note_takes_syllable(is_slot: bool, pending: Option<&Syllable>) -> bool {
+pub(crate) fn note_takes_syllable(is_slot: bool, pending: Option<&Syllable>) -> bool {
     is_slot || pending.is_some_and(|syllable| syllable.ignore_melismata)
 }
 
@@ -1038,7 +1041,7 @@ struct Section {
 ///
 /// Returns the event ranges of each line together with the number of syllable
 /// slots it holds.
-fn segment_events(events: &[MusicEvent], reference: &[Vec<Syllable>]) -> Vec<(usize, usize, usize)> {
+pub(crate) fn segment_events(events: &[MusicEvent], reference: &[Vec<Syllable>]) -> Vec<(usize, usize, usize)> {
     let flags = slot_flags(events);
     let total_slots = flags.iter().filter(|f| **f).count();
 

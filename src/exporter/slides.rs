@@ -2,12 +2,15 @@
 //! Generates presentation slides from any Song, regardless of the import format.
 //! Supports both single-language and multi-language slide generation.
 
+use std::ops::Range;
+
+use crate::chord_text::{ChordLine, chords_over_lyrics, has_chords_over_lyrics};
 use crate::exporter::abc::{AbcSettings, PartPhrases};
 use crate::slides::{
     wrap_blocks, LanguageConfiguration, LinkedEntity, PresentationChapter, Slide, SlideElement,
     SlideRow, SlideSettings,
 };
-use crate::song::{LyricLanguage, Song, SongPart};
+use crate::song::{LyricLanguage, Song, SongPart, SongPartContent, SongPartContentType};
 use crate::templating::MetaTemplate;
 
 /// Turn stored lyrics into text a human should read.
@@ -120,32 +123,41 @@ fn find_lyrics_for_languages(part: &SongPart, languages: &[String]) -> Vec<Strin
 /// [`wrap_blocks`] spreads them. The longest language decides on the cuts; one
 /// that has run out of lines is left off the remaining slides.
 fn wrap_languages(texts: Vec<String>, max_lines: Option<usize>) -> Vec<Vec<String>> {
-    // Zero cannot be met and means "no limit", as it does for `wrap_blocks`.
-    let Some(max_lines) = max_lines.filter(|&max_lines| max_lines > 0) else {
-        return vec![texts];
-    };
-
     let languages: Vec<Vec<&str>> = texts.iter().map(|text| text.lines().collect()).collect();
     let line_count = languages.iter().map(Vec::len).max().unwrap_or(0);
-    if line_count <= max_lines {
+    let ranges = wrapped_ranges(line_count, max_lines);
+    if ranges.len() <= 1 {
         return vec![texts];
     }
 
-    let mut slides = Vec::new();
+    ranges
+        .into_iter()
+        .map(|range| {
+            languages
+                .iter()
+                .filter(|lines| range.start < lines.len())
+                .map(|lines| lines[range.start..range.end.min(lines.len())].join("\n"))
+                .collect()
+        })
+        .collect()
+}
+
+/// Which lines of a part with `line_count` of them go onto each of its slides.
+fn wrapped_ranges(line_count: usize, max_lines: Option<usize>) -> Vec<Range<usize>> {
+    // Zero cannot be met and means "no limit", as it does for `wrap_blocks`.
+    let max_lines = max_lines
+        .filter(|&max_lines| max_lines > 0)
+        .unwrap_or(line_count);
+
+    let mut ranges = Vec::new();
     let mut start = 0;
     while start < line_count {
         let remaining = line_count - start;
         let end = start + remaining.div_ceil(remaining.div_ceil(max_lines));
-        slides.push(
-            languages
-                .iter()
-                .filter(|lines| start < lines.len())
-                .map(|lines| lines[start..end.min(lines.len())].join("\n"))
-                .collect(),
-        );
+        ranges.push(start..end);
         start = end;
     }
-    slides
+    ranges
 }
 
 /// Resolve which languages to use for multi-language mode.
@@ -325,6 +337,147 @@ fn generate_multi_language_slides(
 }
 
 // ---------------------------------------------------------------------------
+// Chords over the words
+// ---------------------------------------------------------------------------
+
+/// Generate the slides of a single- or multi-language layout with the chords
+/// over the words.
+///
+/// They hold the same lines as the slides without chords: which slide is up
+/// must not depend on whether somebody wants to see the chords on it.
+///
+/// `contents_of` picks the lyrics of a part to show, one below the other. The
+/// first have the chords.
+fn generate_chord_slides(
+    song: &Song,
+    settings: &SlideSettings,
+    contents_of: &dyn Fn(&SongPart) -> Vec<SongPartContent>,
+) -> Vec<Slide> {
+    let mut blocks: Vec<Vec<SlideRow>> = Vec::new();
+    for part in song.ordered_parts() {
+        let texts: Vec<(Option<String>, Vec<ChordLine>)> = contents_of(part)
+            .iter()
+            .enumerate()
+            .map(|(place, content)| {
+                let lines = chord_lines(song, part, content, place == 0);
+                (language_of(song, content), lines)
+            })
+            .collect();
+        let line_count = texts
+            .iter()
+            .map(|(_, lines)| lines.len())
+            .max()
+            .unwrap_or(0);
+        for range in wrapped_ranges(line_count, settings.max_lines) {
+            blocks.push(
+                texts
+                    .iter()
+                    .filter(|(_, lines)| range.start < lines.len())
+                    .map(|(language, lines)| {
+                        let end = range.end.min(lines.len());
+                        chord_row(language.clone(), &lines[range.start..end])
+                    })
+                    .collect(),
+            );
+        }
+    }
+
+    let mut slides: Vec<Slide> = Vec::new();
+    let meta_text = build_meta_text(song, settings);
+    if settings.title_slide {
+        slides.push(Slide::new_title_slide(
+            song.title.clone(),
+            meta_for_title_slide(&meta_text, settings),
+        ));
+    }
+    let count = blocks.len();
+    for (index, rows) in blocks.iter().enumerate() {
+        let spoiler = blocks
+            .get(index + 1)
+            .filter(|_| settings.show_spoiler)
+            .map(|next| next.iter().cloned().map(without_chords).collect())
+            .unwrap_or_default();
+        let line_count = rows
+            .iter()
+            .map(|row| row.content.split('\n').count())
+            .max()
+            .unwrap_or(0);
+        slides.push(Slide::new_complex_slide(
+            rows.clone(),
+            spoiler,
+            meta_for_position(&meta_text, settings, index, count),
+            line_count,
+        ));
+    }
+    if settings.empty_last_slide {
+        slides.push(Slide::new_empty_slide(false));
+    }
+    slides
+}
+
+/// The lines of `content` as they are read, `with_chords` over them where the
+/// part has some.
+fn chord_lines(
+    song: &Song,
+    part: &SongPart,
+    content: &SongPartContent,
+    with_chords: bool,
+) -> Vec<ChordLine> {
+    Some(())
+        .filter(|()| with_chords)
+        .and_then(|()| chords_over_lyrics(song, part, content))
+        .map(|mut lines| {
+            // The text ends in a line break and not in a blank line.
+            if lines.last().is_some_and(|last| last.text.is_empty()) {
+                lines.pop();
+            }
+            lines
+        })
+        .unwrap_or_else(|| {
+            strip_lilypond_markers(&content.content)
+                .lines()
+                .map(|text| ChordLine {
+                    text: text.to_string(),
+                    ..ChordLine::default()
+                })
+                .collect()
+        })
+}
+
+/// A row of a slide. Whoever reads it cannot see the lines before it, so the
+/// chord that is still sounding is written over its beginning.
+fn chord_row(language: Option<String>, lines: &[ChordLine]) -> SlideRow {
+    let mut lines = lines.to_vec();
+    if let Some(first) = lines.first_mut() {
+        *first = std::mem::take(first).standing_alone();
+    }
+    let row = SlideRow::lyrics_with_chords(language, &lines);
+    if row.has_chords() {
+        row
+    } else {
+        without_chords(row)
+    }
+}
+
+fn without_chords(row: SlideRow) -> SlideRow {
+    SlideRow {
+        chords: Vec::new(),
+        ..row
+    }
+}
+
+/// The language lyrics are in, if the song says so.
+fn language_of(song: &Song, content: &SongPartContent) -> Option<String> {
+    match &content.content_type {
+        SongPartContentType::Lyrics { language } => language
+            .code()
+            .or(song.default_language.as_deref())
+            .map(String::from),
+        _ => None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Complex slides: notation plus any number of languages
 // ---------------------------------------------------------------------------
 
@@ -364,6 +517,9 @@ struct Chunk<'song> {
     /// Which requested element supplied [`Chunk::notation_lyrics`]. That row
     /// repeats what the notation already shows and is flagged accordingly.
     notation_slot: Option<usize>,
+    /// All lines of that element with the chords over them, for a slide without
+    /// a staff. Empty unless [`SlideSettings::chords_over_text`] is set.
+    chord_lines: Vec<ChordLine>,
 }
 
 /// Generate [`SlideContent::Complex`] slides.
@@ -400,6 +556,7 @@ fn generate_complex_slides(
         // Whether the notation made it onto the slide decides whether the row
         // it took its words from is a repetition.
         let mut notation_shown = false;
+        let mut first_language_row = None;
 
         for (slot, element) in elements.iter().enumerate() {
             match element {
@@ -416,6 +573,9 @@ fn generate_complex_slides(
                             language_label(song, chunk.part, language, position),
                             text.clone(),
                         );
+                        if chunk.notation_slot == Some(slot) {
+                            first_language_row = Some(rows.len());
+                        }
                         rows.push(if notation_shown && chunk.notation_slot == Some(slot) {
                             row.also_shown_in_notation()
                         } else {
@@ -423,6 +583,17 @@ fn generate_complex_slides(
                         });
                     }
                 }
+            }
+        }
+
+        // The chords are over the staff where there is one.
+        if settings.chords_over_text
+            && !notation_shown
+            && let Some(row) = first_language_row.and_then(|row| rows.get_mut(row))
+        {
+            let end = chunk.lines.end.min(chunk.chord_lines.len());
+            if let Some(lines) = chunk.chord_lines.get(chunk.lines.start..end) {
+                row.chords = chord_row(None, lines).chords;
             }
         }
 
@@ -501,6 +672,21 @@ fn build_chunks<'song>(
             .position(|lyrics| lyrics.is_some());
         let notation_source = notation_slot.and_then(|slot| per_element[slot].as_ref());
 
+        let chord_lines: Vec<ChordLine> = notation_slot
+            .filter(|_| settings.chords_over_text)
+            .and_then(|slot| match &elements[slot] {
+                SlideElement::Notation => None,
+                SlideElement::Lyrics(language) => {
+                    lyrics_content(song, part, language, positions[slot].unwrap_or(0))
+                }
+            })
+            .and_then(|content| chords_over_lyrics(song, part, content))
+            .unwrap_or_default()
+            .into_iter()
+            // As in `lyrics_lines`.
+            .filter(|line| !line.text.is_empty())
+            .collect();
+
         let step = settings.max_lines.unwrap_or(line_count).max(1);
 
         let mut start = 0;
@@ -528,6 +714,7 @@ fn build_chunks<'song>(
                 texts,
                 notation_lyrics: notation_source.map(|lyrics| lyrics.raw.join("\n")),
                 notation_slot,
+                chord_lines: chord_lines.clone(),
             });
             start = end;
         }
@@ -545,21 +732,20 @@ struct LyricsLines {
     display: Vec<String>,
 }
 
-/// The lyrics of a part in one requested language.
+/// The lyrics of a part in one requested language, as the song has them.
 ///
 /// The **first** requested language falls back to the song's unlabelled lyrics,
 /// which is what makes a classic `.song` file — a format with no language
 /// information at all — show its text under the first heading. Later languages
 /// do not fall back; repeating the same text under a second heading would be
 /// misleading.
-fn lyrics_lines(
+fn lyrics_content<'song>(
     song: &Song,
-    part: &SongPart,
+    part: &'song SongPart,
     language: &str,
     position: usize,
-) -> Option<LyricsLines> {
-    let content = part
-        .lyrics_in(&LyricLanguage::specific(language))
+) -> Option<&'song SongPartContent> {
+    part.lyrics_in(&LyricLanguage::specific(language))
         .or_else(|| {
             // `LyricLanguage::Default` counts as the song's default language.
             part.all_lyrics()
@@ -574,7 +760,17 @@ fn lyrics_lines(
             } else {
                 None
             }
-        })?;
+        })
+}
+
+/// The lyrics of a part in one requested language, see [`lyrics_content`].
+fn lyrics_lines(
+    song: &Song,
+    part: &SongPart,
+    language: &str,
+    position: usize,
+) -> Option<LyricsLines> {
+    let content = lyrics_content(song, part, language, position)?;
 
     // A line of markup alone, such as a `\set` on a line of its own, holds
     // nothing to read and none of the notes either, so it is no line of the
@@ -671,7 +867,34 @@ fn text_rows(
 /// language, several languages side by side, or the complex layout that stacks
 /// notation and any number of languages.
 pub fn slides_from_song(song: &Song, settings: &SlideSettings) -> Vec<Slide> {
+    let with_chords = settings.chords_over_text && has_chords_over_lyrics(song);
     match &settings.language {
+        LanguageConfiguration::SingleLanguage(language) if with_chords => {
+            generate_chord_slides(song, settings, &|part| {
+                part.lyrics_for(language.as_deref(), song.default_language.as_deref())
+                    .into_iter()
+                    .cloned()
+                    .collect()
+            })
+        }
+        LanguageConfiguration::MultiLanguage(requested) if with_chords => {
+            let languages = resolve_multi_languages(song, requested);
+            generate_chord_slides(song, settings, &|part| {
+                // Without any language there is the text the song has.
+                if languages.is_empty() {
+                    return part
+                        .lyrics_for(None, song.default_language.as_deref())
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                }
+                languages
+                    .iter()
+                    .filter_map(|language| part.lyrics_in(&LyricLanguage::specific(language)))
+                    .cloned()
+                    .collect()
+            })
+        }
         LanguageConfiguration::SingleLanguage(lang) => {
             generate_single_language_slides(song, settings, lang)
         }
@@ -757,6 +980,7 @@ mod tests {
             max_lines: None,
             language: LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -788,6 +1012,7 @@ mod tests {
             max_lines: None,
             language: LanguageConfiguration::SingleLanguage(Some("en".to_string())),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -814,6 +1039,7 @@ mod tests {
             max_lines: None,
             language: LanguageConfiguration::MultiLanguage(vec![]),
             show_chords: true,
+            chords_over_text: false,
         };
 
         let slides = slides_from_song(&song, &settings);
@@ -852,6 +1078,7 @@ mod tests {
             max_lines: None,
             language: LanguageConfiguration::default(),
             show_chords: true,
+            chords_over_text: false,
         }
     }
 

@@ -37,6 +37,7 @@ orders, several voices, multiple languages and metadata.
 # Export formats
 
 - Presentation slides, see [`exporter::slides`].
+- Lyrics with the chords over the syllables, see [`chord_text`].
 - LilyPond sheet music, see [`exporter::lilypond`].
 - ABC notation, see [`exporter::abc`].
 - Plain text and templated markup, see [`exporter::text`].
@@ -131,6 +132,9 @@ pub(crate) mod chords;
 
 /// Transposing a song into another key
 pub mod transpose;
+
+/// This module writes the chords of a song over its words.
+pub mod chord_text;
 
 pub mod exporter;
 
