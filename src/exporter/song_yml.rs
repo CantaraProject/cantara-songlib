@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::chord_text::TextChord;
 use crate::song::{
     LyricLanguage, PartOrderName, PartOrderRule, Song, SongPart, SongPartContent,
     SongPartContentType, SongPartId,
@@ -84,6 +85,8 @@ struct YmlContent {
     #[serde(skip_serializing_if = "Option::is_none")]
     language: Option<String>,
     content: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    text_chords: Vec<Vec<TextChord>>,
 }
 
 #[derive(Serialize)]
@@ -155,6 +158,7 @@ fn content_entry(
         number,
         language,
         content: block(&content.content),
+        text_chords: content.text_chords.clone(),
     }
 }
 

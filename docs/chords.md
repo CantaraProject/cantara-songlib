@@ -137,8 +137,26 @@ rests and `ignoreMelismata` count as they do under the staff.
   names it, and `standing_alone()` writes it for a page that begins there.
 * Every language has the chords over its own syllables.
 * A part **without a melody** has no chords over its words, whatever its chord
-  line says: nothing in the song says where they belong.
+  line says: nothing in the song says where they belong. Lyrics that say it
+  themselves are the exception, see below.
   `has_chords_over_lyrics(&song)` tells whether there is anything to show.
+
+Some formats store over which letter a chord stands, as
+[SongBeamer](songbeamer.md#chords) does. Those chords are not a chord line but
+belong to the lyrics: `SongPartContent::text_chords` has a list for every line
+of the text. They need no melody, and come before the chords worked out from
+one. In a `.song.yml` file they look like this:
+
+```yaml
+- type: lyrics
+  content: |
+    Amazing grace
+  text_chords:
+  - - position: 0
+      symbol: D
+    - position: 8
+      symbol: G
+```
 
 Slides have them with `SlideSettings::chords_over_text`, on the command line
 `presentation --chords-over-text`; see

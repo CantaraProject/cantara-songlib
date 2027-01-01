@@ -42,7 +42,7 @@
 //! came from: transposing out of `d major` into `f major` turns `cis` into
 //! `e`, not into `fes`.
 
-use crate::chords::transpose_chordmode;
+use crate::chords::{transpose_chordmode, transpose_symbol};
 use crate::music::{
     command_takes_arguments, is_token_delimiter, parse_key_with_explicit_mode, parse_note_token,
     resolve_relative_octave, skip_command_arguments, Interval, Key, Pitch, TransposeDirection,
@@ -103,6 +103,9 @@ pub fn transpose_song(
 
     for part in transposed.parts_mut() {
         for content in part.contents.iter_mut() {
+            for chord in content.text_chords.iter_mut().flatten() {
+                chord.symbol = transpose_symbol(&chord.symbol, interval);
+            }
             if content.content_type.is_voice()
                 || matches!(
                     content.content_type,

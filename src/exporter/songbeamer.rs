@@ -41,11 +41,11 @@
 
 use serde::Deserialize;
 
+use crate::chord_text::{chords_over_lyrics, has_places, ChordLine};
+use crate::chords::ChordSymbol;
 use crate::exporter::slides::lyrics_for_reading;
 use crate::importer::songbeamer::{classify_mark, key_from_lilypond};
-use crate::song::{
-    LyricLanguage, PartOrderRule, Song, SongPart, SongPartContent, SongPartType,
-};
+use crate::song::{LyricLanguage, PartOrderRule, Song, SongPart, SongPartType};
 
 /// How to write a `.sng` file.
 ///
@@ -96,13 +96,15 @@ const FORMAT_VERSION: u32 = 3;
 pub fn sng_from_song(song: &Song, settings: &SngExportSettings) -> String {
     let languages = languages_of(song, settings);
 
-    let mut lines: Vec<String> = header_lines(song, &languages, settings);
-
+    let mut body: Vec<ChordLine> = Vec::new();
     for part in song.parts() {
-        lines.push("---".to_string());
-        lines.push(mark_for(part));
-        lines.extend(body_lines(song, part, &languages));
+        body.push(line_of("---"));
+        body.push(line_of(&mark_for(part)));
+        body.extend(body_lines(song, part, &languages));
     }
+
+    let mut lines: Vec<String> = header_lines(song, &languages, &chord_records(&body), settings);
+    lines.extend(body.into_iter().map(|line| line.text));
 
     // A trailing newline: the file ends with a complete line, like every other
     // text file.
@@ -145,6 +147,7 @@ pub fn sng_bytes_from_song(song: &Song, settings: &SngExportSettings) -> Vec<u8>
 fn header_lines(
     song: &Song,
     languages: &[LyricLanguage],
+    chords: &str,
     settings: &SngExportSettings,
 ) -> Vec<String> {
     /// Append one tag, unless it has nothing to say.
@@ -203,8 +206,15 @@ fn header_lines(
     }
 
     // Both of these are base64 in the format.
-    for (tag, key) in [("Comments", "comments"), ("Chords", "songbeamer_chords")] {
-        if let Some(value) = song.tag(key) {
+    //
+    // The records a file came with name lines of *that* file, in the key it was
+    // in, so they are only written where nothing else is known.
+    let chords = match chords {
+        "" => song.tag("songbeamer_chords").map(String::as_str),
+        chords => Some(chords),
+    };
+    for (tag, value) in [("Comments", song.tag("comments").map(String::as_str)), ("Chords", chords)] {
+        if let Some(value) = value {
             let encoded = crate::base64::encode(value.replace('\n', "\r").as_bytes());
             lines.push(format!("#{}={}", tag, encoded));
         }
@@ -243,6 +253,39 @@ fn verse_order(song: &Song) -> Option<String> {
 // ---------------------------------------------------------------------------
 // The body
 // ---------------------------------------------------------------------------
+
+/// A line without chords.
+fn line_of(text: &str) -> ChordLine {
+    ChordLine {
+        text: text.to_string(),
+        ..ChordLine::default()
+    }
+}
+
+/// The chords over the body as `column,line,chord` records. The first line of
+/// the body is the separator, and the format counts from the line after it.
+fn chord_records(body: &[ChordLine]) -> String {
+    let mut records = String::new();
+    for (number, line) in (-1i64..).zip(body) {
+        // Where the chord before ends. Several that come after the last word
+        // are beside each other and not on top of each other.
+        let mut free = 0;
+        let length = line.text.chars().count();
+        for chord in &line.chords {
+            let symbol = match ChordSymbol::parse(&chord.symbol) {
+                Some(symbol) => symbol.to_songbeamer(),
+                None => chord.symbol.clone(),
+            };
+            let column = match chord.position >= length {
+                true => chord.position.max(free),
+                false => chord.position,
+            };
+            free = column + symbol.chars().count() + 1;
+            records.push_str(&format!("{},{},{}\n", column, number, symbol));
+        }
+    }
+    records
+}
 
 /// The verse mark line for a part.
 ///
@@ -299,11 +342,12 @@ fn mark_for(part: &SongPart) -> String {
 
 /// The lyrics of one part, with the languages interleaved line by line and
 /// blank lines turned into `--` slide breaks.
-fn body_lines(song: &Song, part: &SongPart, languages: &[LyricLanguage]) -> Vec<String> {
+fn body_lines(song: &Song, part: &SongPart, languages: &[LyricLanguage]) -> Vec<ChordLine> {
     // One entry per language: its slides, each a list of lines.
-    let per_language: Vec<Vec<Vec<String>>> = languages
+    let per_language: Vec<Vec<Vec<ChordLine>>> = languages
         .iter()
-        .map(|language| slides_of(song, part, language))
+        .enumerate()
+        .map(|(index, language)| slides_of(song, part, language, index == 0))
         .collect();
 
     let slide_count = per_language
@@ -312,16 +356,16 @@ fn body_lines(song: &Song, part: &SongPart, languages: &[LyricLanguage]) -> Vec<
         .max()
         .unwrap_or(0);
 
-    let mut lines: Vec<String> = Vec::new();
+    let mut lines: Vec<ChordLine> = Vec::new();
     for slide in 0..slide_count {
         if slide > 0 {
-            lines.push("--".to_string());
+            lines.push(line_of("--"));
         }
 
         // Inside a slide the languages take turns line by line; a language that
         // runs out contributes an empty line so that the turns stay aligned.
-        let empty: Vec<String> = Vec::new();
-        let slides: Vec<&Vec<String>> = per_language
+        let empty: Vec<ChordLine> = Vec::new();
+        let slides: Vec<&Vec<ChordLine>> = per_language
             .iter()
             .map(|language| language.get(slide).unwrap_or(&empty))
             .collect();
@@ -338,7 +382,15 @@ fn body_lines(song: &Song, part: &SongPart, languages: &[LyricLanguage]) -> Vec<
 }
 
 /// One language's lyrics for a part, split into slides at blank lines.
-fn slides_of(song: &Song, part: &SongPart, language: &LyricLanguage) -> Vec<Vec<String>> {
+///
+/// Chords that are only known by the melody would stand over every language.
+/// They are written over the first one alone, as `is_first`.
+fn slides_of(
+    song: &Song,
+    part: &SongPart,
+    language: &LyricLanguage,
+    is_first: bool,
+) -> Vec<Vec<ChordLine>> {
     let content = match language {
         // With a single unnamed language, take whatever lyrics the part has.
         LyricLanguage::Default => part.lyrics_for(None, song.default_language.as_deref()),
@@ -351,25 +403,31 @@ fn slides_of(song: &Song, part: &SongPart, language: &LyricLanguage) -> Vec<Vec<
         return Vec::new();
     };
 
-    split_into_slides(content)
+    let lines = Some(content)
+        .filter(|content| is_first || has_places(content))
+        .and_then(|content| chords_over_lyrics(song, part, content))
+        .unwrap_or_else(|| {
+            lyrics_for_reading(&content.content)
+                .lines()
+                .map(line_of)
+                .collect()
+        });
+    split_into_slides(lines)
 }
 
-/// Split a lyrics block into slides at its blank lines.
-fn split_into_slides(content: &SongPartContent) -> Vec<Vec<String>> {
-    let readable = lyrics_for_reading(&content.content);
+/// Split lines into slides at the blank ones.
+fn split_into_slides(lines: Vec<ChordLine>) -> Vec<Vec<ChordLine>> {
+    let mut slides: Vec<Vec<ChordLine>> = Vec::new();
+    let mut current: Vec<ChordLine> = Vec::new();
 
-    let mut slides: Vec<Vec<String>> = Vec::new();
-    let mut current: Vec<String> = Vec::new();
-
-    for line in readable.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+    for line in lines {
+        if line.text.is_empty() {
             if !current.is_empty() {
                 slides.push(std::mem::take(&mut current));
             }
             continue;
         }
-        current.push(line.to_string());
+        current.push(line);
     }
     if !current.is_empty() {
         slides.push(current);

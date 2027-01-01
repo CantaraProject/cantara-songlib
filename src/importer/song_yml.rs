@@ -6,6 +6,7 @@ use std::error::Error;
 
 use serde::Deserialize;
 
+use crate::chord_text::TextChord;
 use crate::song::{
     LyricLanguage, PartOrder, PartOrderName, PartOrderRule, Song, SongPartContent,
     SongPartContentType, SongPartId, SongPartType,
@@ -50,6 +51,10 @@ pub struct SongYmlContent {
     pub number: Option<u32>,
     pub language: Option<String>,
     pub content: String,
+    /// Where chords stand over the lines of `content`, see
+    /// [`SongPartContent::text_chords`].
+    #[serde(default)]
+    pub text_chords: Vec<Vec<TextChord>>,
 }
 
 /// An order can be either a standard pattern name (string) or a named custom order with explicit parts.
@@ -174,7 +179,10 @@ fn song_from_yml(yml: SongYmlFile) -> Result<Song, Box<dyn Error>> {
                         None => LyricLanguage::Default,
                     },
                 };
-                part.add_content(SongPartContent::lyrics(language, lyrics.content.trim()));
+                part.add_content(SongPartContent {
+                    text_chords: lyrics.text_chords.clone(),
+                    ..SongPartContent::lyrics(language, lyrics.content.trim())
+                });
             }
 
             if first_id.is_none() {

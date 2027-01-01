@@ -7,8 +7,12 @@
 //! `ignoreMelismata` are read by the same code that puts the words under the
 //! notes in the ABC export — see [`crate::exporter::abc`].
 //!
-//! A part whose melody is not written down has no place for its chords, and is
+//! A part whose melody is not written down has no place for such chords, and is
 //! given none: a chord over the wrong word is worse than no chord.
+//!
+//! Other formats, SongBeamer's among them, say themselves over which letter a
+//! chord stands. Those chords are kept with the lyrics, in
+//! [`SongPartContent::text_chords`], and need no melody.
 //!
 //! ```
 //! use cantara_songlib::chord_text::chords_over_lyrics;
@@ -83,6 +87,16 @@ pub struct ChordPiece {
 }
 
 impl ChordLine {
+    /// Adds chords that come after the last word of the line.
+    fn hold(&mut self, chords: Vec<TextChord>) {
+        let end = self.text.chars().count();
+        self.chords.extend(chords.into_iter().map(|chord| TextChord {
+            position: end,
+            held: true,
+            ..chord
+        }));
+    }
+
     /// The line for a page or a slide that begins with it: with the chord that
     /// is still sounding written over its beginning.
     pub fn standing_alone(mut self) -> ChordLine {
@@ -181,13 +195,68 @@ impl ChordLine {
 }
 
 /// Whether the chords of any part can be written over its words. That takes a
-/// melody as well.
+/// melody as well, unless the lyrics say where their chords stand.
 pub fn has_chords_over_lyrics(song: &Song) -> bool {
     song.parts().iter().any(|part| {
-        part.has_lyrics()
-            && song.voice_for_part(part).is_some()
-            && !chords_of(song, part).is_empty()
+        part.all_lyrics().any(|(_, lyrics)| has_places(lyrics))
+            || (part.has_lyrics()
+                && song.voice_for_part(part).is_some()
+                && !chords_of(song, part).is_empty())
     })
+}
+
+/// Whether these lyrics say themselves where their chords stand.
+pub(crate) fn has_places(lyrics: &SongPartContent) -> bool {
+    lyrics.text_chords.iter().any(|chords| !chords.is_empty())
+}
+
+/// The lines of lyrics that say themselves where their chords stand.
+fn lines_with_places(lyrics: &SongPartContent) -> Vec<ChordLine> {
+    let mut last_chord: Option<String> = None;
+    let mut result: Vec<ChordLine> = Vec::new();
+
+    for (index, line) in lyrics.content.lines().enumerate() {
+        let text = lyrics_for_reading(line);
+        let chords: Vec<TextChord> = lyrics
+            .text_chords
+            .get(index)
+            .into_iter()
+            .flatten()
+            .map(|chord| TextChord {
+                position: place_when_read(line, &text, chord.position),
+                ..chord.clone()
+            })
+            .collect();
+        // A blank line is sung on no chord.
+        let sounding = last_chord
+            .clone()
+            .filter(|_| !text.is_empty() && chords.first().is_none_or(|chord| chord.position > 0));
+        if let Some(last) = chords.last() {
+            last_chord = Some(last.symbol.clone());
+        }
+
+        if !text.is_empty() || line.trim().is_empty() {
+            result.push(ChordLine {
+                text,
+                chords,
+                sounding,
+            });
+        } else if let Some(before) = result.last_mut() {
+            before.hold(chords);
+        }
+    }
+    result
+}
+
+/// Where the character at `position` of a stored line is once the line is
+/// written as it is read, which only ever leaves characters out.
+fn place_when_read(stored: &str, read: &str, position: usize) -> usize {
+    let mut read = read.chars().peekable();
+    stored
+        .chars()
+        .take(position)
+        .filter(|character| read.next_if_eq(character).is_some())
+        .count()
 }
 
 fn chords_of(song: &Song, part: &SongPart) -> Vec<TimedChord> {
@@ -231,12 +300,15 @@ fn sung(lines: &[LyricsLine]) -> Vec<Vec<Syllable>> {
 ///
 /// The lines are those [`lyrics_for_reading`] makes of the text. [`None`] if
 /// the part has no melody or no chords, its own or those of the part whose
-/// melody it is sung to.
+/// melody it is sung to, and the lyrics do not say where chords stand either.
 pub fn chords_over_lyrics(
     song: &Song,
     part: &SongPart,
     lyrics: &SongPartContent,
 ) -> Option<Vec<ChordLine>> {
+    if has_places(lyrics) {
+        return Some(lines_with_places(lyrics));
+    }
     let voice = song.voice_for_part(part)?;
     let chords = chords_of(song, part);
     if chords.is_empty() {
@@ -301,14 +373,7 @@ pub fn chords_over_lyrics(
         } else if let Some(before) = result.last_mut() {
             // A line of `_` alone takes notes and has nothing to read. Its
             // chords come while the line before is held.
-            let end = before.text.chars().count();
-            before
-                .chords
-                .extend(shown.chords.into_iter().map(|chord| TextChord {
-                    position: end,
-                    held: true,
-                    ..chord
-                }));
+            before.hold(shown.chords);
         }
     }
     Some(result)

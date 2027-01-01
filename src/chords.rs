@@ -13,7 +13,7 @@
 //! sits in the source text.
 
 use crate::music::{
-    command_takes_arguments, is_token_delimiter, note_name_to_lilypond, parse_lilypond_duration,
+    command_takes_arguments, is_token_delimiter, letter_to_step, note_name_to_lilypond, parse_lilypond_duration,
     parse_note_name, parse_octave_marks, skip_command_arguments, Frac, Interval, Pitch,
     STEP_LETTERS,
 };
@@ -258,6 +258,115 @@ fn root_symbol(pitch: &Pitch) -> String {
         symbol.push(accidental);
     }
     symbol
+}
+
+/// What a quality written in a chord symbol is made of. A word that is none
+/// of it (`Fine`, `Coda`) is a remark and not a chord, though it begins with
+/// the name of a note.
+const QUALITY_PIECES: &[&str] = &[
+    "maj", "min", "dim", "aug", "sus", "add", "omit", "alt", "no", "mi", "ma", "m", "M", "j", "o",
+    "°", "ø", "Δ", "#", "b", "♯", "♭", "+", "-", "(", ")", ",", "/", "*",
+];
+
+fn is_quality(mut text: &str) -> bool {
+    while let Some(first) = text.chars().next() {
+        let length = match first.is_ascii_digit() {
+            true => 1,
+            false => match QUALITY_PIECES.iter().find(|piece| text.starts_with(**piece)) {
+                Some(piece) => piece.len(),
+                None => return false,
+            },
+        };
+        text = &text[length..];
+    }
+    true
+}
+
+/// A chord symbol taken apart: `Bbm7/F`.
+pub(crate) struct ChordSymbol<'a> {
+    root: Pitch,
+    quality: &'a str,
+    bass: Option<Pitch>,
+}
+
+/// The note a chord symbol begins with, and what follows it. Besides the usual
+/// accidentals it reads those of SongBeamer, `<` for a flat and `=` for a
+/// natural, and the German `H`.
+fn parse_symbol_root(text: &str) -> Option<(Pitch, &str)> {
+    let first = text.chars().next()?;
+    let step = match first {
+        'H' => letter_to_step('b')?,
+        'A'..='G' => letter_to_step(first.to_ascii_lowercase())?,
+        _ => return None,
+    };
+    let mut rest = &text[1..];
+    let mut alter = 0i8;
+    while let Some(accidental) = rest.chars().next() {
+        alter += match accidental {
+            '#' | '♯' if alter < 2 => 1,
+            'b' | '♭' | '<' if alter > -2 => -1,
+            '=' => 0,
+            _ => break,
+        };
+        rest = &rest[accidental.len_utf8()..];
+    }
+    Some((Pitch::new(step, alter, ABSOLUTE_REFERENCE_OCTAVE), rest))
+}
+
+impl<'a> ChordSymbol<'a> {
+    /// [`None`] for anything that is not a chord, such as `N.C.`.
+    pub(crate) fn parse(symbol: &'a str) -> Option<ChordSymbol<'a>> {
+        let (root, rest) = parse_symbol_root(symbol.trim())?;
+        // The slash of `C6/9` is not followed by a note.
+        let (quality, bass) = match rest.rsplit_once('/').map(|(quality, bass)| {
+            (quality, parse_symbol_root(bass))
+        }) {
+            Some((quality, Some((bass, "")))) => (quality, Some(bass)),
+            _ => (rest, None),
+        };
+        is_quality(quality).then_some(ChordSymbol {
+            root,
+            quality,
+            bass,
+        })
+    }
+
+    fn written(&self, note: impl Fn(&Pitch) -> String) -> String {
+        let mut symbol = note(&self.root);
+        symbol.push_str(self.quality);
+        if let Some(bass) = &self.bass {
+            symbol.push('/');
+            symbol.push_str(&note(bass));
+        }
+        symbol
+    }
+
+    /// As every exporter of this crate spells it.
+    pub(crate) fn to_symbol(&self) -> String {
+        self.written(root_symbol)
+    }
+
+    /// As SongBeamer stores it. A `B` always says whether it is flat or
+    /// natural: alone, it is another note in German than in English.
+    pub(crate) fn to_songbeamer(&self) -> String {
+        self.written(|pitch| match root_symbol(pitch).as_str() {
+            "B" => "B=".to_string(),
+            symbol => symbol.replace('b', "<"),
+        })
+    }
+}
+
+/// Transpose a chord symbol. One that cannot be read stays as it is.
+pub(crate) fn transpose_symbol(symbol: &str, interval: Interval) -> String {
+    match ChordSymbol::parse(symbol) {
+        Some(chord) => ChordSymbol {
+            root: chord.root.transposed(interval),
+            quality: chord.quality,
+            bass: chord.bass.map(|bass| bass.transposed(interval)),
+        }
+        .to_symbol(),
+        None => symbol.to_string(),
+    }
 }
 
 /// Translate the main quality of a LilyPond modifier list.
@@ -634,5 +743,28 @@ mod tests {
     fn transposing_to_the_same_key_changes_nothing() {
         let same = interval("d major", "d major", TransposeDirection::Nearest);
         assert_eq!(transpose_chordmode(TOCHTER_ZION, same), TOCHTER_ZION);
+    }
+
+    #[test]
+    fn a_symbol_moves_with_its_bass_and_keeps_its_quality() {
+        let up = Interval::between(
+            &Key::parse("d major").unwrap(),
+            &Key::parse("f major").unwrap(),
+            TransposeDirection::Up,
+        );
+        for (symbol, moved) in [
+            ("D", "F"),
+            ("Bm7", "Dm7"),
+            ("A7sus4/C#", "C7sus4/E"),
+            ("Gmaj7(#11)", "Bbmaj7(#11)"),
+            ("E6/9", "G6/9"),
+            ("F#m7b5", "Am7b5"),
+            ("Hm", "Dm"),
+        ] {
+            assert_eq!(transpose_symbol(symbol, up), moved);
+        }
+        for remark in ["N.C.", "Fine", "Coda", "Bridge", "D G", "2x", "", "ä"] {
+            assert_eq!(transpose_symbol(remark, up), remark);
+        }
     }
 }
