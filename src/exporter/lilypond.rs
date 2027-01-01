@@ -2606,6 +2606,7 @@ parts:
                 language: crate::song::LyricLanguage::Default,
             },
             content: lyrics.to_string(),
+            text_chords: Vec::new(),
         });
         song
     }

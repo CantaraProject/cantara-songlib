@@ -43,6 +43,7 @@
 //! assert_eq!(song.parts_of_type(SongPartType::Verse).count(), 1);
 //! ```
 
+use crate::chord_text::TextChord;
 use core::fmt;
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -391,6 +392,15 @@ pub struct SongPartContent {
     pub content_type: SongPartContentType,
     /// The content itself, in whatever notation the source format used.
     pub content: String,
+    /// For lyrics whose source says over which letter each chord stands: the
+    /// chords of every line of [`SongPartContent::content`], by line. Empty if
+    /// it does not. Chords that only have a length are a content of their own,
+    /// [`SongPartContentType::Chords`].
+    ///
+    /// Read them through [`crate::chord_text::chords_over_lyrics`], which knows
+    /// both kinds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_chords: Vec<Vec<TextChord>>,
 }
 
 impl SongPartContent {
@@ -399,6 +409,7 @@ impl SongPartContent {
         SongPartContent {
             content_type,
             content: content.into(),
+            text_chords: Vec::new(),
         }
     }
 

@@ -88,7 +88,7 @@ Tags that describe *the song* are mapped onto this crate's names:
 | `#Bible`, `#Categories`, `#Keywords`, `#Translation`, `#Rights` | tags of the same name |
 | `#Tempo`, `#Speed` | tag `tempo` |
 | `#Comments` | tag `comments` (base64 in the file) |
-| `#Chords` | tag `songbeamer_chords` (base64 in the file) |
+| `#Chords` | over the lyrics, see [Chords](#chords); tag `songbeamer_chords` keeps the records as they were |
 | `#Key=F` | tag `key`, plus `score.key` in LilyPond spelling (`f major`) |
 | `#VerseOrder` | the song's default [part order](data-model.md) |
 
@@ -99,6 +99,38 @@ display settings.
 
 The inline formatting tags a line may carry (`<b>`, `<i>`, `<color=…>`, …) are
 stripped for the same reason. A `<` that is not one of them stays in the text.
+
+### Chords
+
+`#Chords` is base64. Decoded, it holds a record for every chord, each ended by
+a carriage return:
+
+```text
+0,1,F       column 0, line 1
+7,1,C/E
+18.5,1,B<
+```
+
+* **Lines** are those of the file after the first `---`, counted from 0. Verse
+  marks, separators and blank lines count. Line -1 is above the first one.
+* **Columns** count characters, formatting tags included. Half a column is
+  between two characters: the second one is taken, or the first if a word
+  begins there.
+* `<` is a flat and `=` a natural: `B=m7` is B minor 7.
+
+So the file says itself over which letter a chord stands, and no melody is
+needed. The importer keeps the places with the lyrics, in
+`SongPartContent::text_chords`, and
+[`chord_text::chords_over_lyrics`](chords.md#over-the-words) reads them from
+there. Slides, `.song.yml` and transposing know them too.
+
+* Chords on a line without words, such as a turnaround, are put after the last
+  word before them, marked `held`.
+* Chords of a part that has no lyrics at all are not shown.
+* `#Transpose` is not applied: the chords are those stored in the file.
+
+The exporter writes `#Chords` anew for the lines of the file it makes. That
+includes the chords of a song that only has a melody and a chord line.
 
 ### Encoding
 

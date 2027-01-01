@@ -36,6 +36,24 @@
 //!   file without marks still imports completely — every block simply becomes a
 //!   verse.
 //!
+//! # Chords
+//!
+//! `#Chords` holds, base64-encoded, one `column,line,chord` record for every
+//! chord, each ended by a carriage return. The importer puts them where they
+//! stand over the lyrics, see [`SongPartContent::text_chords`].
+//!
+//! * **Lines** are those of the file after the first `---`, counted from 0;
+//!   verse marks and separators count. Line -1 is above the first one.
+//! * **Columns** count characters. Half a column is between two characters: it
+//!   means the second, or the first if a word begins there.
+//! * **`<` is a flat and `=` a natural**, so `B=m7` is B minor 7.
+//! * **Chords on a line without words** are played between the sung lines, a
+//!   turnaround for example. They are put after the last word before them, or
+//!   before the first word of the part.
+//!
+//! A part without any lyrics has no words its chords could stand over. They are
+//! left in the tag `songbeamer_chords`, which keeps the records as they were.
+//!
 //! # Encoding
 //!
 //! SongBeamer writes one of four encodings and identifies them by the byte
@@ -61,10 +79,13 @@
 //! encoding rules used by OpenLP's importer
 //! (<https://gitlab.com/openlp/openlp>, `songbeamer.py`).
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::path::Path;
 
 use crate::base64;
+use crate::chord_text::TextChord;
+use crate::chords::ChordSymbol;
 use crate::song::{
     LyricLanguage, PartOrder, PartOrderName, PartOrderRule, Song, SongPartContent, SongPartId,
     SongPartType,
@@ -383,7 +404,16 @@ struct Block {
     /// The original wording of that mark, kept as the part's label.
     label: Option<String>,
     /// The slides of the block; `--` starts a new one.
-    slides: Vec<Vec<String>>,
+    slides: Vec<Vec<Line>>,
+    /// Chords that come before the first line of lyrics.
+    opening: Vec<TextChord>,
+}
+
+/// A line of the body.
+struct Line {
+    /// The line without formatting tags.
+    text: String,
+    chords: Vec<TextChord>,
 }
 
 impl Block {
@@ -391,7 +421,7 @@ impl Block {
     fn is_empty(&self) -> bool {
         self.slides
             .iter()
-            .all(|slide| slide.iter().all(|line| line.trim().is_empty()))
+            .all(|slide| slide.iter().all(|line| line.text.trim().is_empty()))
     }
 }
 
@@ -406,6 +436,10 @@ fn parse(content: &str, settings: &SngImportSettings) -> Result<Song, Box<dyn Er
     let mut header: Vec<(String, String)> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let mut in_body = false;
+    let mut chords = ChordTable::default();
+    // Counted from the line after the first separator, see the module's
+    // documentation.
+    let mut number = -1;
 
     for line in normalised.lines() {
         let trimmed = line.trim();
@@ -420,11 +454,17 @@ fn parse(content: &str, settings: &SngImportSettings) -> Result<Song, Box<dyn Er
         if trimmed.starts_with("---") {
             // The first separator only opens the body; every later one starts
             // the next part.
-            in_body = true;
-            blocks.push(Block {
+            let mut block = Block {
                 slides: vec![Vec::new()],
                 ..Block::default()
-            });
+            };
+            if !in_body {
+                in_body = true;
+                chords = chord_table(&header);
+                block.opening = chords_on_line(&chords, number, "").1;
+            }
+            blocks.push(block);
+            number += 1;
             continue;
         }
 
@@ -441,10 +481,13 @@ fn parse(content: &str, settings: &SngImportSettings) -> Result<Song, Box<dyn Er
         // part.
         if trimmed.starts_with("--") {
             block.slides.push(Vec::new());
+            number += 1;
             continue;
         }
 
-        block.slides.last_mut().unwrap().push(strip_markup(line));
+        let (text, chords) = chords_on_line(&chords, number, line);
+        block.slides.last_mut().unwrap().push(Line { text, chords });
+        number += 1;
     }
 
     if !in_body {
@@ -457,13 +500,14 @@ fn parse(content: &str, settings: &SngImportSettings) -> Result<Song, Box<dyn Er
             .slides
             .first()
             .and_then(|slide| slide.first())
-            .cloned();
+            .map(|line| line.text.clone());
         if let Some(first) = first
             && let Some(mark) = classify_mark(&first)
         {
             block.label = Some(first.trim().to_string());
             block.mark = Some(mark);
-            block.slides[0].remove(0);
+            let mark = block.slides[0].remove(0);
+            block.opening.extend(mark.chords);
         }
     }
 
@@ -511,40 +555,91 @@ fn add_block(song: &mut Song, block: &Block, language_count: usize, settings: &S
         .or_else(|| block.label.clone());
 
     for language_index in 0..language_count {
-        let text = language_text(block, language_index, language_count);
+        let (text, text_chords) = language_text(block, language_index, language_count);
         if text.is_empty() {
             continue;
         }
-        part.add_content(SongPartContent::lyrics(
-            language_of(language_index, settings),
-            text,
-        ));
+        part.add_content(SongPartContent {
+            text_chords,
+            ..SongPartContent::lyrics(language_of(language_index, settings), text)
+        });
     }
 }
 
-/// Collect one language's lines out of a block.
+/// Collect one language's lines out of a block, and the chords over each.
 ///
 /// Inside a slide the languages take turns line by line, so the lines of
 /// language *n* are those whose index leaves remainder *n*. Slides are joined
 /// by a blank line — the data model's stand-in for the `--` slide break.
-fn language_text(block: &Block, language_index: usize, language_count: usize) -> String {
-    let slides: Vec<String> = block
-        .slides
-        .iter()
-        .map(|slide| {
-            slide
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| index % language_count == language_index)
-                .map(|(_, line)| line.trim_end().to_string())
-                .collect::<Vec<String>>()
-                .join("\n")
-        })
-        .map(|slide| slide.trim().to_string())
-        .filter(|slide| !slide.is_empty())
-        .collect();
+fn language_text(
+    block: &Block,
+    language_index: usize,
+    language_count: usize,
+) -> (String, Vec<Vec<TextChord>>) {
+    let mut lines: Vec<String> = Vec::new();
+    let mut chords: Vec<Vec<TextChord>> = Vec::new();
+    // Chords that wait for the first words.
+    let mut opening = match language_index {
+        0 => block.opening.clone(),
+        _ => Vec::new(),
+    };
 
-    slides.join("\n\n")
+    for slide in &block.slides {
+        // A slide begins after a blank line and with its first words.
+        let mut blank_lines = usize::from(!lines.is_empty());
+        let mut begun = false;
+
+        for line in slide.iter().skip(language_index).step_by(language_count) {
+            if line.text.trim().is_empty() {
+                blank_lines += usize::from(begun);
+                match (lines.iter().rposition(|line| !line.is_empty()), line.chords.as_slice()) {
+                    (Some(before), loose) => {
+                        let end = lines[before].chars().count();
+                        chords[before].extend(loose.iter().map(|chord| TextChord {
+                            position: end,
+                            symbol: chord.symbol.clone(),
+                            held: true,
+                        }));
+                    }
+                    (None, loose) => opening.extend_from_slice(loose),
+                }
+                continue;
+            }
+
+            for _ in 0..std::mem::take(&mut blank_lines) {
+                lines.push(String::new());
+                chords.push(Vec::new());
+            }
+            let text = line.text.trim_end();
+            let shown = match begun {
+                true => text,
+                false => text.trim_start(),
+            };
+            begun = true;
+            let cut = text.chars().count() - shown.chars().count();
+
+            let before = opening.drain(..).map(|chord| TextChord {
+                position: 0,
+                symbol: chord.symbol,
+                held: true,
+            });
+            let own = line.chords.iter().map(|chord| {
+                let position = chord.position.saturating_sub(cut).min(shown.chars().count());
+                TextChord {
+                    position,
+                    symbol: chord.symbol.clone(),
+                    held: shown.chars().nth(position).is_none_or(char::is_whitespace),
+                }
+            });
+            chords.push(before.chain(own).collect());
+            lines.push(shown.to_string());
+        }
+    }
+
+    if chords.iter().all(Vec::is_empty) {
+        chords.clear();
+    }
+    (lines.join("\n"), chords)
 }
 
 /// The [`LyricLanguage`] of the *n*-th language of a file.
@@ -559,12 +654,88 @@ fn language_of(index: usize, settings: &SngImportSettings) -> LyricLanguage {
     }
 }
 
-/// Remove SongBeamer's inline formatting tags.
+// ---------------------------------------------------------------------------
+// Chords
+// ---------------------------------------------------------------------------
+
+/// The chords of every line that has some: the column and the chord symbol, in
+/// the order of the columns.
+type ChordTable = HashMap<i64, Vec<(f64, String)>>;
+
+/// Read `#Chords`. Records that make no sense are skipped; the song is there
+/// to be sung without them.
+fn chord_table(header: &[(String, String)]) -> ChordTable {
+    let records = header
+        .iter()
+        .find(|(tag, _)| tag.eq_ignore_ascii_case("#Chords"))
+        .map(|(_, value)| decode_text_field(value))
+        .unwrap_or_default();
+
+    let mut table = ChordTable::new();
+    for record in records.lines() {
+        let mut fields = record.splitn(3, ',').map(str::trim);
+        let (Some(column), Some(line), Some(symbol)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(column), Ok(line)) = (column.parse::<f64>(), line.parse::<i64>()) else {
+            continue;
+        };
+        if !column.is_finite() || symbol.is_empty() {
+            continue;
+        }
+        let symbol = match ChordSymbol::parse(symbol) {
+            Some(chord) => chord.to_symbol(),
+            None => symbol.replace('<', "b").replace('=', ""),
+        };
+        table.entry(line).or_default().push((column, symbol));
+    }
+    for chords in table.values_mut() {
+        chords.sort_by(|(left, _), (right, _)| left.total_cmp(right));
+    }
+    table
+}
+
+/// A line of the body without its formatting tags, and the chords over it.
+///
+/// The columns are those of the line as it is in the file, tags included, as
+/// OpenLP reads them too.
+fn chords_on_line(table: &ChordTable, number: i64, line: &str) -> (String, Vec<TextChord>) {
+    let (text, places) = strip_markup(line);
+    let characters: Vec<char> = line.chars().collect();
+    let is_letter = |at: usize| characters.get(at).is_some_and(|c| c.is_alphanumeric());
+    let length = text.chars().count();
+
+    let chords = table
+        .get(&number)
+        .into_iter()
+        .flatten()
+        .map(|(column, symbol)| {
+            // Saturates, for a column before the line or far behind it.
+            let whole = column.floor() as usize;
+            let begins_a_word = is_letter(whole) && (whole == 0 || !is_letter(whole - 1));
+            let at = match column.fract() > 0.0 && !begins_a_word {
+                true => whole.saturating_add(1),
+                false => whole,
+            };
+            TextChord {
+                position: places.get(at).copied().unwrap_or(length),
+                symbol: symbol.clone(),
+                held: false,
+            }
+        })
+        .collect();
+    (text, chords)
+}
+
+/// Remove SongBeamer's inline formatting tags. Also says where each character
+/// of the line has gone: its index in the result, or the index of what follows
+/// it if it was removed.
 ///
 /// The format allows a handful of HTML-like tags (`<b>`, `<i>`, `<color …>`, …)
 /// to style a line. They say nothing about the song, and every exporter of this
 /// crate works on plain text, so they are dropped rather than translated.
-fn strip_markup(line: &str) -> String {
+fn strip_markup(line: &str) -> (String, Vec<usize>) {
     /// The tag names SongBeamer uses. Anything else — a `<` in the lyrics, say —
     /// is left alone.
     const TAGS: &[&str] = &[
@@ -586,17 +757,29 @@ fn strip_markup(line: &str) -> String {
         "h",
         "s",
         "c",
+        // A hyphen that only makes room between two chords.
+        "-",
     ];
 
     let mut output = String::with_capacity(line.len());
+    let mut places: Vec<usize> = Vec::new();
+    let mut length = 0;
+    let mut keep = |text: &str, places: &mut Vec<usize>| {
+        output.push_str(text);
+        for _ in text.chars() {
+            places.push(length);
+            length += 1;
+        }
+        length
+    };
     let mut rest = line;
 
     while let Some(start) = rest.find('<') {
-        let Some(length) = rest[start..].find('>').map(|end| end + 1) else {
+        let Some(tag_length) = rest[start..].find('>').map(|end| end + 1) else {
             // An unclosed '<' is not a tag.
             break;
         };
-        let inner = &rest[start + 1..start + length - 1];
+        let inner = &rest[start + 1..start + tag_length - 1];
         let name = inner
             .trim_start_matches('/')
             .split(|c: char| c.is_whitespace() || c == '=' || c == '/')
@@ -604,16 +787,19 @@ fn strip_markup(line: &str) -> String {
             .unwrap_or("")
             .to_lowercase();
 
-        output.push_str(&rest[..start]);
-        if !TAGS.contains(&name.as_str()) {
+        let kept = keep(&rest[..start], &mut places);
+        let tag = &rest[start..start + tag_length];
+        if TAGS.contains(&name.as_str()) {
+            places.extend(tag.chars().map(|_| kept));
+        } else {
             // Not one of ours — keep it verbatim.
-            output.push_str(&rest[start..start + length]);
+            keep(tag, &mut places);
         }
-        rest = &rest[start + length..];
+        rest = &rest[start + tag_length..];
     }
 
-    output.push_str(rest);
-    output
+    keep(rest, &mut places);
+    (output, places)
 }
 
 // ---------------------------------------------------------------------------
@@ -1172,5 +1358,116 @@ mod tests {
         assert_eq!(key_to_lilypond("Bb").as_deref(), Some("bes major"));
         assert_eq!(key_to_lilypond("Hallo"), None);
         assert_eq!(key_from_lilypond("not a key"), None);
+    }
+
+    // --- Chords ----------------------------------------------------------
+
+    /// Every part of a file with these chord records, as ChordPro.
+    fn with_chords(records: &[&str], rest: &str) -> Vec<String> {
+        let encoded = base64::encode(format!("{}\r", records.join("\r")).as_bytes());
+        let song = import_from_sng_string(&format!("#Chords={encoded}\n{rest}")).unwrap();
+        song.parts()
+            .iter()
+            .flat_map(|part| {
+                part.all_lyrics()
+                    .map(|(_, lyrics)| {
+                        crate::chord_text::chords_over_lyrics(&song, part, lyrics)
+                            .unwrap_or_default()
+                            .iter()
+                            .map(|line| line.to_chordpro())
+                            .collect::<Vec<String>>()
+                            .join("|")
+                    })
+                    .collect::<Vec<String>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn marks_and_separators_count_as_lines() {
+        assert_eq!(
+            with_chords(
+                &["0,1,C", "4,3,G", "0,6,F", "0,7,Am"],
+                "---\nVerse 1\none two\n--\nsix ten\n---\nRefrain\nla la\nlo lo\n"
+            ),
+            ["[C]one two||six [G]ten", "[F]la la|[Am]lo lo"]
+        );
+    }
+
+    #[test]
+    fn records_are_sorted_and_nonsense_is_skipped() {
+        assert_eq!(
+            with_chords(
+                &["4,0,G", "", "x,0,A", "1,C", "nan,0,D", "0,0,C", "0,99,E", "0,0,"],
+                "---\none two\n"
+            ),
+            ["[C]one [G]two"]
+        );
+    }
+
+    #[test]
+    fn half_a_column_prefers_the_beginning_of_a_word() {
+        // Between `t` and `w`, and between `o` and `n` in the middle of a word.
+        assert_eq!(
+            with_chords(&["4.5,0,C", "9.5,0,G"], "---\none two amen\n"),
+            ["one [C]two am[G]en"]
+        );
+    }
+
+    #[test]
+    fn columns_beside_the_words_are_moved_to_them() {
+        assert_eq!(
+            with_chords(&["-3,0,C", "1e30,0,G"], "---\none two\n"),
+            ["[C]one two[G]"]
+        );
+    }
+
+    #[test]
+    fn formatting_and_indents_move_no_chord() {
+        assert_eq!(
+            with_chords(&["5,0,C", "13,0,G"], "---\n  <b>one</b> two\n"),
+            ["[C]one [G]two"]
+        );
+        assert_eq!(
+            with_chords(&["0,0,C", "5,0,G"], "---\nA<->men\n"),
+            ["[C]Am[G]en"]
+        );
+    }
+
+    #[test]
+    fn chords_without_words_stand_between_the_lines() {
+        assert_eq!(
+            with_chords(
+                &["0,-1,C", "0,0,G", "0,2,F", "0,3,D", "3,3,E", "0,5,A"],
+                "---\nVerse 1\n\none two\n\n--\nsix\n"
+            ),
+            ["[C][G][F]one two[D][E]||[A]six"]
+        );
+    }
+
+    #[test]
+    fn each_language_has_the_chords_of_its_own_lines() {
+        assert_eq!(
+            with_chords(
+                &["0,1,C", "5,3,G"],
+                "#LangCount=2\n---\nVerse 1\neins zwei\none two\ndrei vier\n"
+            ),
+            ["[C]eins zwei|drei [G]vier", ""]
+        );
+        assert_eq!(
+            with_chords(&["4,2,G"], "#LangCount=2\n---\nVerse 1\neins zwei\none two\n"),
+            ["", "one [G]two"]
+        );
+    }
+
+    #[test]
+    fn accidentals_are_those_of_other_chord_symbols() {
+        assert_eq!(
+            with_chords(
+                &["0,0,B<", "1,0,B=m7/F#", "2,0,E<maj7/B<", "3,0,C7<9", "4,0,Hm", "5,0,N.C."],
+                "---\nabcdef\n"
+            ),
+            ["[Bb]a[Bm7/F#]b[Ebmaj7/Bb]c[C7b9]d[Bm]e[N.C.]f"]
+        );
     }
 }

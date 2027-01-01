@@ -2183,12 +2183,14 @@ mod tests {
             part.add_content(SongPartContent {
                 content_type: SongPartContentType::LeadVoice,
                 content: "fis4 f g a".to_string(),
+                text_chords: Vec::new(),
             });
             part.add_content(SongPartContent {
                 content_type: SongPartContentType::Lyrics {
                     language: LyricLanguage::Default,
                 },
                 content: "one two three four".to_string(),
+                text_chords: Vec::new(),
             });
         }
 
@@ -2664,6 +2666,7 @@ parts:
                 language: LyricLanguage::Default,
             },
             content: lyrics.to_string(),
+            text_chords: Vec::new(),
         });
         song
     }
@@ -2790,12 +2793,14 @@ parts:
                 content_type: SongPartContentType::LeadVoice,
                 // One pickup note, then two full bars.
                 content: "g4 c4 d e f g a b c".to_string(),
+                text_chords: Vec::new(),
             });
             part.add_content(SongPartContent {
                 content_type: SongPartContentType::Lyrics {
                     language: LyricLanguage::Default,
                 },
                 content: "a b c d e f g h i".to_string(),
+                text_chords: Vec::new(),
             });
         }
 

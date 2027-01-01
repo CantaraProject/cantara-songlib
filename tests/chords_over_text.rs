@@ -502,3 +502,120 @@ fn slides_and_settings_written_before_are_still_read() {
             .contains("\"chords\"")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Lyrics that say themselves where their chords stand
+// ---------------------------------------------------------------------------
+
+/// The parts of a song as ChordPro.
+fn written_out(song: &Song) -> Vec<String> {
+    song.parts()
+        .iter()
+        .map(|part| {
+            let lyrics = part.lyrics_for(None, None).unwrap();
+            chords_over_lyrics(song, part, lyrics)
+                .unwrap()
+                .iter()
+                .map(ChordLine::to_chordpro)
+                .collect::<Vec<String>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+fn songbeamer() -> Song {
+    import_song_from_file("tests/data/Chords over the words.sng").unwrap()
+}
+
+#[test]
+fn a_songbeamer_song_needs_no_melody() {
+    let song = songbeamer();
+    assert!(!song.has_voice_content());
+    assert!(has_chords_over_lyrics(&song));
+    assert_eq!(
+        written_out(&song),
+        [
+            "[F]Großer [C/E]Gott, wir [Dm7]loben [Bb]dich,\n\
+             [F]Herr, wir [Bm7b5]preisen deine [C]Stärke;\n\n\
+             [F]vor dir [C/E]neigt die [Dm7]Erde [Bb]sich\n\
+             und be[F/C]wundert [C7]deine [F]Werke.[Bb][C7]",
+            "[F]Alles, was [Dm7]dich preisen [Bb]kann,\n\
+             [F]Cherubim und Se[C]raphinen\n\n\
+             [F]stimmen dir ein [C7]Loblied an;\n\
+             alle [F]Engel, die dir dienen,",
+        ]
+    );
+}
+
+#[test]
+fn places_survive_the_song_formats() {
+    use cantara_songlib::exporter::song_yml::song_yml_from_song;
+    use cantara_songlib::exporter::songbeamer::{SngExportSettings, sng_bytes_from_song};
+    use cantara_songlib::importer::{song_yml, songbeamer::import_from_bytes};
+
+    let song = songbeamer();
+    let yml = song_yml_from_song(&song).unwrap();
+    let from_yml = song_yml::import_from_yml_string(&yml).unwrap();
+    assert_eq!(written_out(&from_yml), written_out(&song));
+
+    // The blank line of the turnaround is gone, and the lines after it have
+    // other numbers.
+    let sng = sng_bytes_from_song(&song, &SngExportSettings::default());
+    assert_eq!(written_out(&import_from_bytes(&sng).unwrap()), written_out(&song));
+}
+
+#[test]
+fn chords_known_by_the_melody_are_written_for_songbeamer() {
+    use cantara_songlib::exporter::songbeamer::{SngExportSettings, sng_from_song};
+    use cantara_songlib::importer::songbeamer::import_from_sng_string;
+
+    let song = song("c2 bes", "c4 d e f", &[("en", "A -- ma -- zing grace")]);
+    let sng = sng_from_song(&song, &SngExportSettings::default());
+    let read = import_from_sng_string(&sng).unwrap();
+    assert_eq!(written_out(&read), ["[C]Ama[Bb]zing grace"]);
+}
+
+#[test]
+fn places_stay_and_symbols_move_when_transposing() {
+    use cantara_songlib::exporter::songbeamer::{SngExportSettings, sng_from_song};
+    use cantara_songlib::importer::songbeamer::import_from_sng_string;
+    use cantara_songlib::music::TransposeDirection;
+    use cantara_songlib::transpose::transpose_song;
+
+    let moved = transpose_song(&songbeamer(), "g major", TransposeDirection::Up).unwrap();
+    let first = "[G]Großer [D/F#]Gott, wir [Em7]loben [C]dich,";
+    assert!(written_out(&moved)[0].starts_with(first));
+
+    let sng = sng_from_song(&moved, &SngExportSettings::default());
+    let read = import_from_sng_string(&sng).unwrap();
+    assert!(written_out(&read)[0].starts_with(first));
+}
+
+#[test]
+fn a_song_without_places_is_stored_as_before() {
+    let song = song("c1", "c4 d e f", &[("en", "one two three four")]);
+    let json = serde_json::to_string(&song).unwrap();
+    assert!(!json.contains("text_chords"));
+    assert_eq!(serde_json::from_str::<Song>(&json).unwrap(), song);
+}
+
+#[test]
+fn slides_have_the_chords_of_a_songbeamer_song() {
+    use cantara_songlib::exporter::slides::slides_from_song;
+    use cantara_songlib::slides::{SlideContent, SlideSettings};
+
+    let settings = SlideSettings {
+        chords_over_text: true,
+        ..SlideSettings::default()
+    };
+    let chords: Vec<String> = slides_from_song(&songbeamer(), &settings)
+        .iter()
+        .filter_map(|slide| match &slide.slide_content {
+            SlideContent::Complex(complex) => Some(complex),
+            _ => None,
+        })
+        .flat_map(|complex| complex.rows.iter().flat_map(|row| row.chords.iter().flatten()))
+        .map(|chord| chord.symbol.clone())
+        .collect();
+    assert_eq!(chords[..5], ["F", "C/E", "Dm7", "Bb", "F"]);
+}
