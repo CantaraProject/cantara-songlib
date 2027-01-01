@@ -227,9 +227,10 @@ fn lines_with_places(lyrics: &SongPartContent) -> Vec<ChordLine> {
                 ..chord.clone()
             })
             .collect();
+        // A blank line is sung on no chord.
         let sounding = last_chord
             .clone()
-            .filter(|_| chords.first().is_none_or(|chord| chord.position > 0));
+            .filter(|_| !text.is_empty() && chords.first().is_none_or(|chord| chord.position > 0));
         if let Some(last) = chords.last() {
             last_chord = Some(last.symbol.clone());
         }

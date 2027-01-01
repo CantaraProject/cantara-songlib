@@ -548,6 +548,16 @@ fn a_songbeamer_song_needs_no_melody() {
 }
 
 #[test]
+fn a_line_says_which_chord_is_still_sounding() {
+    let song = songbeamer();
+    let part = &song.parts()[0];
+    let lines = chords_over_lyrics(&song, part, part.lyrics_for(None, None).unwrap()).unwrap();
+    let sounding: Vec<Option<&str>> = lines.iter().map(|line| line.sounding.as_deref()).collect();
+    // The third line is blank. The last one begins before its first chord.
+    assert_eq!(sounding, [None, None, None, None, Some("Bb")]);
+}
+
+#[test]
 fn places_survive_the_song_formats() {
     use cantara_songlib::exporter::song_yml::song_yml_from_song;
     use cantara_songlib::exporter::songbeamer::{SngExportSettings, sng_bytes_from_song};
